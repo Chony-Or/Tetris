@@ -394,8 +394,8 @@ const AIController = {
     for (const p of players) {
       if (p.assignment.type !== 'bot' || !p.alive) continue;
       let profile = DIFFICULTY_PROFILES[p.assignment.difficulty] || DIFFICULTY_PROFILES.normal;
-      // Reverse can't flip a bot's "fingers", so it gets slower and sloppier instead.
-      if (ItemsSystem.isReversed(p)) {
+      // Bots don't "see" Fog or feel Reverse, so both make them slower and sloppier instead.
+      if (ItemsSystem.isReversed(p) || ItemsSystem.isFogged(p)) {
         profile = Object.assign({}, profile, {
           moveIntervalMs: profile.moveIntervalMs * 2,
           mistakeChance: Math.min(1, profile.mistakeChance + 0.35),

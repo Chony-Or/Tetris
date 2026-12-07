@@ -36,6 +36,9 @@ const MatchSetupMenu = {
   teamSetup: 0,
   botDifficulty: {}, // 0-based slot index -> difficulty
   itemsEnabled: false,
+  speed: 'shared',
+  suddenDeath: true,
+  help: {}, // 0-based slot index -> HELP_LEVELS index, for humans
   onComplete: null,
 
   init() {
@@ -48,13 +51,18 @@ const MatchSetupMenu = {
         <div class="ms-field"><span class="ms-label">Players</span><div class="player-count-select" id="msSizeSelect"></div></div>
         <div class="ms-field"><span class="ms-label">Rounds</span><div class="ms-options" id="msRounds"></div></div>
         <div class="ms-field"><span class="ms-label">Teams</span><div class="ms-options" id="msTeams"></div></div>
-        <div class="ms-field" id="msItemsRow"><span class="ms-label">Items</span><label class="settings-check"><input type="checkbox" id="msItemsToggle"> Items &amp; Power-ups</label></div>
+        <div class="ms-field"><span class="ms-label">Speed</span><div class="ms-options" id="msSpeed"></div></div>
+        <div class="ms-field" id="msItemsRow"><span class="ms-label">Extras</span><label class="settings-check"><input type="checkbox" id="msItemsToggle"> Items &amp; Power-ups</label><label class="settings-check"><input type="checkbox" id="msSuddenToggle"> Sudden death after 3 min</label></div>
       </div>
       <div class="cs-list ms-slot-list" id="msSlotList"></div>
       <button class="btn primary" id="msStartBtn">Start Match</button>`);
     this.overlay.querySelector('#msStartBtn').addEventListener('click', () => this._finish());
     this.overlay.querySelector('#msItemsToggle').addEventListener('change', (e) => {
       this.itemsEnabled = e.target.checked;
+      AudioManager.buttonClick();
+    });
+    this.overlay.querySelector('#msSuddenToggle').addEventListener('change', (e) => {
+      this.suddenDeath = e.target.checked;
       AudioManager.buttonClick();
     });
     this.overlay.addEventListener('click', (e) => {
@@ -66,6 +74,8 @@ const MatchSetupMenu = {
       else if (set === 'rounds') this.rounds = Number(value);
       else if (set === 'teams') this.teamSetup = Number(value);
       else if (set === 'diff') this.botDifficulty[slot] = value;
+      else if (set === 'speed') this.speed = value;
+      else if (set === 'help') this.help[slot] = Number(value);
       AudioManager.buttonClick();
       this._render();
     });
@@ -95,6 +105,11 @@ const MatchSetupMenu = {
     }
     this.itemsEnabled = !!saved.itemsEnabled;
     this.overlay.querySelector('#msItemsToggle').checked = this.itemsEnabled;
+    this.speed = saved.speed === 'own' ? 'own' : 'shared';
+    this.suddenDeath = saved.suddenDeath !== false;
+    this.overlay.querySelector('#msSuddenToggle').checked = this.suddenDeath;
+    this.help = {};
+    for (let i = 0; i < this.MAX_SLOTS; i++) this.help[i] = HELP_LEVELS[saved.help && saved.help[i]] ? saved.help[i] : 0;
     this._render();
     this.overlay.classList.remove('hidden');
     FocusNav.reset();
@@ -130,6 +145,10 @@ const MatchSetupMenu = {
     el('#msTeams').parentElement.classList.toggle('hidden', this.mode !== 'teams');
     el('#msTeams').innerHTML = TEAM_SETUPS.map((t, i) => button('teams', i, t.label, i === this.teamSetup)).join('');
 
+    el('#msSpeed').parentElement.classList.toggle('hidden', size === 1);
+    el('#msSpeed').innerHTML = button('speed', 'shared', 'Shared (leader sets it)', this.speed === 'shared') +
+      button('speed', 'own', 'Own (each player)', this.speed === 'own');
+
     el('#msItemsRow').classList.toggle('hidden', solo);
 
     let rows = '';
@@ -137,7 +156,13 @@ const MatchSetupMenu = {
       const color = PLAYER_COLORS[i];
       const team = this.mode === 'teams' ? ` · ${TEAM_NAMES[TEAM_SETUPS[this.teamSetup].teams[i]]}` : '';
       if (i < humans) {
-        rows += `<div class="cs-row cs-row-final ms-slot-row"><b style="color:${color}">PLAYER ${i + 1}</b> — ${this.humanAssignments[i].label} (Human)${team}</div>`;
+        const help = size === 1 ? '' : `<div class="ms-diff-group"><span class="ms-slot-type">HELP</span>${HELP_LEVELS.map((h, n) =>
+          button('help', n, h.label, n === this.help[i], false, `data-slot="${i}"`)).join('')}</div>`;
+        rows += `<div class="cs-row cs-row-final ms-slot-row ms-bot-row">
+          <span class="ms-slot-name" style="color:${color}">PLAYER ${i + 1}</span>
+          <span class="ms-slot-type">${this.humanAssignments[i].label}${team}</span>
+          ${help}
+        </div>`;
       } else {
         const diffs = this.DIFFICULTIES.map(d =>
           button('diff', d, d[0].toUpperCase() + d.slice(1), d === this.botDifficulty[i], false, `data-slot="${i}"`)).join('');
@@ -154,14 +179,16 @@ const MatchSetupMenu = {
 
   _finish() {
     const size = this.size();
-    const assignments = this.humanAssignments.slice(0, size);
+    const assignments = this.humanAssignments.slice(0, size)
+      .map((a, i) => Object.assign({}, a, { help: size > 1 ? this.help[i] : 0 }));
     for (let i = assignments.length; i < size; i++) {
       const diff = this.botDifficulty[i];
       assignments.push({ type: 'bot', difficulty: diff, label: 'BOT (' + diff[0].toUpperCase() + diff.slice(1) + ')' });
     }
     Store.save(this.STORAGE_KEY, {
       mode: this.mode, matchSize: this.matchSize, rounds: this.rounds, teamSetup: this.teamSetup,
-      botDifficulty: this.botDifficulty, itemsEnabled: this.itemsEnabled
+      botDifficulty: this.botDifficulty, itemsEnabled: this.itemsEnabled,
+      speed: this.speed, suddenDeath: this.suddenDeath, help: this.help
     });
     AudioManager.buttonClick();
     this.overlay.classList.add('hidden');
@@ -170,7 +197,8 @@ const MatchSetupMenu = {
     const complete = this.onComplete;
     this.onComplete = null;
     if (complete) complete(size, assignments, {
-      mode: this.mode, rounds: this.rounds, teams: TEAM_SETUPS[this.teamSetup].teams, items: this.itemsEnabled
+      mode: this.mode, rounds: this.rounds, teams: TEAM_SETUPS[this.teamSetup].teams, items: this.itemsEnabled,
+      speed: this.speed, suddenDeath: this.suddenDeath
     });
   }
 };

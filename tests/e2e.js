@@ -86,6 +86,94 @@ const PAGE_HELPERS = `
   window.frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))));
 `;
 
+async function balanceScenarios() {
+  await run(`MatchManager.returnToMainMenu(); Effects.clearAll();`);
+
+  await expect('Fog counts against bots too', `
+    T.start(['hard', 'hard'], { items: true });
+    ItemsSystem._runEffect(ITEM_DEFS.FOG, T.p(1), T.p(2));
+    return ItemsSystem.isFogged(T.p(2));`, true);
+  await expect('Shield ignores 1 garbage line and blocks 2', `
+    T.start(['kb1', 'kb2'], { items: true });
+    ItemsSystem.state[2].shield = true;
+    const one = T.p(2).receiveGarbage(1, 1), kept = ItemsSystem.state[2].shield;
+    const two = T.p(2).receiveGarbage(2, 1);
+    return [one, kept, two, ItemsSystem.state[2].shield];`, [1, true, 0, false]);
+  await expect('four-row protection lasts 3 seconds', `
+    T.start(['kb1', 'kb2'], { items: true });
+    ItemsSystem.onLineClear(T.p(1), { numCleared: 4 });
+    const during = ItemsSystem.isInvincible(T.p(1)); T.tick(3100);
+    return [during, ItemsSystem.isInvincible(T.p(1))];`, [true, false]);
+  await expect('Help halves incoming garbage', `
+    T.start(['kb1', 'kb2']); T.p(2).assignment.help = 2;
+    return [T.p(2).receiveGarbage(1, 1), T.p(2).receiveGarbage(1, 1), T.p(2).receiveGarbage(4, 1)];`, [0, 1, 2]);
+  await expect('own speed gives each player their own level', `
+    T.start(['kb1', 'kb2'], { speed: 'own' }); T.p(1).lines = 25; T.tick(16);
+    return [T.p(1).level, T.p(2).level];`, [3, 1]);
+
+  await run(`T.start(['kb1', 'hard', 'normal']); T.tick(16);`);
+  await key('KeyR');
+  await expect('R changes the target in a 3 player match', `T.tick(16); return [T.p(1).targetMode, document.getElementById('target1').textContent]`, ['leader', '🎯 LEADER']);
+  await expect('Back / Select changes the target on a controller', `
+    pads[0] = makePad(0, 'Xbox', 'standard');
+    MatchManager.setupPlayers(3, [{ type: 'gamepad', gamepadIndex: 0, profileKey: 'XBOX', label: 'Pad' },
+      { type: 'bot', difficulty: 'easy', label: 'BOT' }, { type: 'bot', difficulty: 'easy', label: 'BOT' }]);
+    MatchManager.startCountdown(); T.tick(3200);
+    hold(0, 8, true); T.tick(16); hold(0, 8, false); T.tick(16);
+    const mode = T.p(1).targetMode; pads.length = 0; return mode;`, 'leader');
+
+  await expect('an attack blocks queued garbage, then flies to the target', `
+    T.start(['kb1', 'kb2']); Effects.clearAll();
+    T.p(1).receiveGarbage(2, 2); T.p(1).pendingAttackOut = 5; handleGarbageTransfer(MatchManager.players);
+    return [T.p(1).linesBlocked, T.p(2).pendingGarbageTotal, Effects.globalParticles.filter(p => p.type === 'orb').length];`, [2, 3, 3]);
+  await expect('attack orbs land and disappear', `T.tick(1500); return Effects.globalParticles.some(p => p.type === 'orb')`, false);
+
+  await expect('sudden death boosts attacks, then raises the floor', `
+    T.start(['kb1', 'kb2']);
+    MatchManager.matchStartTime -= 180000; T.tick(16); const first = MatchManager.attackScale();
+    MatchManager.matchStartTime -= 60000; T.tick(16); const second = MatchManager.attackScale();
+    const before = T.p(1).pendingGarbageTotal; MatchManager.matchStartTime -= 12000; T.tick(16);
+    return [first, second, T.p(1).pendingGarbageTotal - before];`, [1.5, 2, 1]);
+  await expect('sudden death can be switched off', `
+    T.start(['kb1', 'kb2'], { suddenDeath: false }); MatchManager.matchStartTime -= 300000; T.tick(16);
+    return MatchManager.attackScale();`, 1);
+
+  await expect('the knock-out is credited and its explosion stays on screen', `
+    T.start(['kb1', 'kb2']); Effects.clearAll();
+    T.p(1).pendingAttackOut = 4; T.p(1).attacksSent = 4; T.tick(16); T.kill(2);
+    return [T.p(1).kos, MatchManager.state, Effects.boards[2].particles.length > 0];`, [1, 'finished', true]);
+  await run(`await new Promise(r => setTimeout(r, 2100));`);
+  await expect('results show awards', `return [...document.querySelectorAll('.award')].map(e => e.textContent)`, ['★ Top Attacker', '★ KO King']);
+  await screenshot('30-awards');
+
+  await send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+  await run(`MatchManager.returnToMainMenu(); document.querySelectorAll('.overlay').forEach(o => o.classList.add('hidden')); FocusNav.reset();
+    MatchSetupMenu.show([{ type: 'keyboard', keyboardKey: 'KB1', label: 'Keyboard (WASD)' }, { type: 'keyboard', keyboardKey: 'KB2', label: 'Keyboard (Arrows)' }],
+      (n, a, o) => { window.chosen = { help: a.map(x => x.help), speed: o.speed, sudden: o.suddenDeath }; });
+    document.querySelector('[data-set="size"][data-value="4"]').click();
+    document.querySelector('[data-set="help"][data-slot="1"][data-value="2"]').click();
+    document.querySelector('[data-set="speed"][data-value="own"]').click();
+    document.getElementById('msSuddenToggle').click();`);
+  await expect('match setup with the new options fits a small laptop', `return document.getElementById('msStartBtn').getBoundingClientRect().bottom <= innerHeight`, true);
+  await screenshot('31-setup-options');
+  await expect('match setup passes the new options on', `document.getElementById('msStartBtn').click(); return chosen`,
+    { help: [0, 2, null, null], speed: 'own', sudden: false });
+  await run(`localStorage.removeItem('tetrisai.matchSetup');`);
+
+  await expect('sounds come from each player\'s side', `
+    T.start(['kb1', 'kb2']); return [AudioManager.panFor(1), AudioManager.panFor(2), AudioManager._pan];`, [-0.7, 0.7, 0]);
+  await expect('the new sounds play without errors', `
+    AudioManager.init();
+    [1, 2, 3, 4].forEach(n => AudioManager.clear(n)); AudioManager.combo(5); AudioManager.attackLaunch(4, 1); AudioManager.attackLand(4, 2);
+    AudioManager.counter(); AudioManager.suddenDeath(); AudioManager.elimination(); AudioManager.garbageImpact(); AudioManager.lock();
+    AudioManager.harddrop(); AudioManager.tspin(); AudioManager.perfectClear();
+    return !!AudioManager.ctx;`, true);
+
+  await run(`T.start(['kb1', 'hard', 'expert', 'normal'], { items: true }); T.p(1).targetMode = 'payback'; T.tick(4000);
+    MatchManager.players.forEach((p, i) => { p.pendingAttackOut = i ? 0 : 6; }); T.tick(220);`);
+  await screenshot('32-orbs');
+}
+
 async function main() {
   const exe = BROWSERS.find(b => b && fs.existsSync(b));
   if (!exe) throw new Error('No Edge/Chrome found; set BROWSER to its path.');
@@ -118,6 +206,7 @@ async function main() {
     await send('Page.navigate', { url: pathToFileURL(path.join(__dirname, '..', 'index.html')).href });
     await sleep(1500);
     await scenarios();
+    await balanceScenarios();
   } finally {
     check('no errors in the browser console', errors.length === 0, errors.slice(0, 5));
     child.kill();

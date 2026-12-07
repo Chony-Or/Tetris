@@ -109,3 +109,20 @@ test('the bot search finds a line clear and leaves the board untouched', () => {
   assert.strictEqual(best.linesCleared, 4);
   assert.strictEqual(JSON.stringify(g), before);
 });
+
+test('targeting modes pick the right opponent', () => {
+  const targets = [{ id: 2, lines: 3, score: 0 }, { id: 3, lines: 9, score: 0 }, { id: 4, lines: 1, score: 0 }];
+  const me = { targetMode: 'leader', targetCursor: 0, lastAttackerId: 4 };
+  assert.strictEqual(R.pickTarget(me, targets).id, 3);
+  me.targetMode = 'payback';
+  assert.strictEqual(R.pickTarget(me, targets).id, 4);
+  me.targetMode = 'rotate';
+  assert.deepStrictEqual([1, 2, 3, 4].map(() => R.pickTarget(me, targets).id), [2, 3, 4, 2]);
+  me.targetMode = 'random';
+  assert.ok(targets.includes(R.pickTarget(me, targets)));
+  assert.strictEqual(R.pickTarget(me, []), null);
+});
+
+test('sudden death starts at 3 minutes and escalates at 4', () => {
+  assert.deepStrictEqual([0, 179999, 180000, 239999, 240000].map(R.suddenDeathStage), [0, 0, 1, 1, 2]);
+});

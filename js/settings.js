@@ -245,7 +245,8 @@ function keyboardLines(kb) {
     `${k.left} / ${k.right} move`,
     `${k.soft} soft drop, ${k.hard} hard drop`,
     `${k.ccw} / ${k.cw} rotate, ${k.r180} rotate 180`,
-    `${k.hold} hold piece, ${k.item} use item`
+    `${k.hold} hold piece, ${k.item} use item`,
+    `${k.target} change target (3–4 players)`
   ];
 }
 const GAMEPAD_LINES = [
@@ -253,6 +254,7 @@ const GAMEPAD_LINES = [
   '<strong>D-pad up / stick up</strong> hard drop, <strong>down</strong> soft drop',
   '<strong>A / B</strong> rotate, <strong>stick click</strong> rotate 180',
   '<strong>LB / RB / triggers</strong> hold, <strong>Y</strong> use item',
+  '<strong>Back / Select</strong> change target (3–4 players)',
   '<strong>Start</strong> pause'
 ];
 

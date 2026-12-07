@@ -63,6 +63,7 @@ function cardHtml(i, label, compact, reversed) {
   </div>`;
   const board = `<div class="board-frame" id="frame${i}" style="--pc:${color}">
     <canvas class="boardCanvas" id="boardCanvas${i}" width="${bw}" height="${bh}"></canvas>
+    <div class="target-chip" id="target${i}"></div>
     <div class="attack-warning" id="warn${i}">INCOMING!</div>
     <div class="garbage-amount" id="garbageAmount${i}"></div>
   </div>`;

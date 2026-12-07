@@ -37,7 +37,7 @@
  *        1       | roll on DROP_TABLES[1]  -> tier 1 only
  *        2       | roll on DROP_TABLES[2]  -> tier 1 + tier 2 (tier 2 favored)
  *        3       | roll on DROP_TABLES[3]  -> tier 1 + 2 + 3 (tier 3 favored)
- *        4       | NO roll. Invincibility for INVINCIBILITY_MS (5s) and a
+ *        4       | NO roll. Invincibility for INVINCIBILITY_MS (3s) and a
  *                | picker opens with 3 options (Shield always + 2 random
  *                | tier 2-3). Pick one (and, for attacks, a target).
  *   A T-spin counts as +1 row for the roll (capped at 3, so it never
@@ -100,14 +100,15 @@ const ITEM_CONFIG = {
   // Clearing this many rows (or more) grants invincibility + the picker
   // instead of a random roll.
   INVINCIBILITY_ROWS: 4,
-  INVINCIBILITY_MS: 5000,   // blocks offensive items; incoming garbage queues until it ends
+  INVINCIBILITY_MS: 3000,   // blocks offensive items; incoming garbage queues until it ends
+  GUARD_MIN_GARBAGE: 2,     // Shield/Reflect ignore smaller garbage attacks, so one line can't use them up
 
   // 4-row picker. Piece gravity/lock delay are PAUSED while it is open.
   // D-Pad Up/Down cycle the choice; A or HOLD confirms. Y remains item-use during play.
   PICKER_OPTIONS: 3,            // how many choices are offered
   PICKER_GUARANTEED: ['SHIELD'],// always offered (if it exists in ITEM_DEFS)
   PICKER_POOL_TIERS: [2, 3],    // the rest are random from these tiers
-  PICKER_MS: 5000,              // total gravity pause for item + optional target selection
+  PICKER_MS: 4000,              // total gravity pause for item + optional target selection
   PICKER_TARGET_MS: 1500,       // target selection is capped by the total picker deadline
 
   // Offensive items warn the victim this long before they land.
@@ -159,7 +160,7 @@ const ITEM_DEFS = {
   /* ---------------- TIER 2 (unlocked by 2 rows) ---------------- */
   SHIELD: {
     id: 'SHIELD', label: 'Shield', icon: '🛡️', kind: 'self', color: '107,214,255',
-    tier: 2, weight: 1, versusOnly: true, desc: 'Blocks the next attack aimed at you.'
+    tier: 2, weight: 1, versusOnly: true, desc: 'Blocks the next power-up attack, or garbage attack of 2+ lines.'
   },
   GARBAGE_PLUS: {
     id: 'GARBAGE_PLUS', label: 'Garbage+', icon: '💥', kind: 'offense', color: '255,84,112',
@@ -193,7 +194,7 @@ const ITEM_DEFS = {
   },
   REFLECT: {
     id: 'REFLECT', label: 'Reflect', icon: '🪞', kind: 'self', color: '190,230,255', versusOnly: true,
-    tier: 3, weight: 1, desc: 'Sends the next attack back to the attacker.'
+    tier: 3, weight: 1, desc: 'Returns the next power-up attack, or garbage attack of 2+ lines.'
   },
   GARBAGE_MEGA: {
     id: 'GARBAGE_MEGA', label: 'Garbage++', icon: '☄️', kind: 'offense', color: '255,60,90',
@@ -651,13 +652,15 @@ const ItemsSystem = {
     const st = this.state[player.id];
     if (!this.enabled || !st) return false;
     if (this.isInvincible(player)) return false; // queues, and lands when invincibility ends
+    if (amount < ITEM_CONFIG.GUARD_MIN_GARBAGE) return false;
     const attacker = MatchManager.players.find(p => p.id === fromId);
     // A reflected attack can't be reflected again.
     if (st.reflect && attacker && attacker.alive && !reflected) {
       st.reflect = false;
       this._updateBadges(player.id);
       this._blocked(player.id);
-      if (attacker.receiveGarbage(amount, player.id, true)) announceIncomingGarbage(player, attacker, amount);
+      const sent = attacker.receiveGarbage(amount, player.id, true);
+      if (sent) announceIncomingGarbage(player, attacker, sent);
       return true;
     }
     if (st.shield) {
@@ -683,6 +686,7 @@ const ItemsSystem = {
     const st = this.state[player.id];
     return !!(this.enabled && st && st[key] > GameClock.now());
   },
+  isFogged(player) { return this._active(player, 'fogUntil'); },
   isBlackedOut(player) { return this._active(player, 'blackoutUntil'); },
   isReversed(player) { return this._active(player, 'reverseUntil'); },
   isRotationLocked(player) { return this._active(player, 'rotLockUntil'); },

@@ -36,6 +36,11 @@ const MatchManager = {
   series: { round: 1, wins: {}, over: false },
   _timers: [],
 
+  speed: 'shared',      // 'shared' (leader sets it) or 'own'
+  suddenDeath: true,
+  sdStage: 0,
+  nextRiseAt: 0,
+
   // Shared gravity: driven by whoever has cleared the most lines.
   sharedLevel: 1,
   linesPerLevel: 10,
@@ -58,6 +63,14 @@ const MatchManager = {
   },
 
   _updateSharedLevel() {
+    if (this.speed === 'own' && this.mode !== 'sprint') {
+      this.players.forEach(p => {
+        const level = 1 + Math.floor(p.lines / this.linesPerLevel);
+        if (level > p.level && this.state === 'playing') Effects.floatText(p.id, `LEVEL ${level}`, '255,210,95');
+        p.level = level; p.gravityInterval = gravityForLevel(level);
+      });
+      return;
+    }
     const maxLines = this.players.reduce((m, p) => Math.max(m, p.lines), 0);
     // Sprint is a speed run: gravity stays put.
     const level = this.mode === 'sprint' ? 1 : 1 + Math.floor(maxLines / this.linesPerLevel);
@@ -93,16 +106,19 @@ const MatchManager = {
 
   /**
    * Called with the confirmed roster.
-   * options: { mode, rounds, teams:['A','B',...], items }
+   * options: { mode, rounds, teams:['A','B',...], items, speed, suddenDeath }
    */
   setupPlayers(n, assignments, options) {
-    const opts = Object.assign({ mode: 'battle', rounds: 1, teams: null, items: false }, options);
+    const opts = Object.assign({ mode: 'battle', rounds: 1, teams: null, items: false, speed: 'shared', suddenDeath: true }, options);
     this._clearTimers();
     this._setDemo(false);
     this.state = 'waiting';
     this.playerCount = n;
     this.assignments = assignments;
     this.mode = opts.mode;
+    this.speed = n > 1 ? opts.speed : 'shared';
+    this.suddenDeath = !!opts.suddenDeath;
+    this.sdStage = 0;
     this.rounds = n > 1 ? opts.rounds : 1;
     this.itemsEnabled = !!opts.items && opts.mode !== 'sprint' && opts.mode !== 'ultra';
     this.series = { round: 1, wins: {}, over: false };
@@ -196,6 +212,7 @@ const MatchManager = {
   // Driven by the main loop (not timers), so it can be held by a menu.
   startCountdown() {
     this.state = 'countdown';
+    this.sdStage = 0;
     this.countdownVal = 3;
     this.countdownTime = 0;
     this.countdownHeld = false;
@@ -253,6 +270,36 @@ const MatchManager = {
     this.showPauseMenu();
     this.players.forEach(p => vibrationManager.rumblePlayer(p.id, RUMBLE_PROFILES.PAUSE));
     AudioManager.pauseSound();
+  },
+
+  /* ===================== TARGETING / SUDDEN DEATH ===================== */
+  opponentsOf(p) { return this.players.filter(t => t.alive && t.team !== p.team); },
+
+  cycleTarget(p) {
+    if (this.state !== 'playing' || !p.alive || this.opponentsOf(p).length < 2) return;
+    p.targetMode = TARGET_MODES[(TARGET_MODES.indexOf(p.targetMode) + 1) % TARGET_MODES.length];
+    AudioManager.navMove();
+    Effects.floatText(p.id, 'TARGET: ' + TARGET_LABELS[p.targetMode], '255,255,255');
+  },
+
+  attackScale() { return [1, 1.5, 2][this.sdStage]; },
+
+  _updateSuddenDeath() {
+    if (!this.suddenDeath || this.playerCount < 2) return;
+    const stage = suddenDeathStage(this.elapsed);
+    if (stage > this.sdStage) {
+      this.sdStage = stage;
+      this.nextRiseAt = this.elapsed + SUDDEN_DEATH.RISE_EVERY_MS;
+      Effects.showDramaBanner(stage === 1 ? 'SUDDEN DEATH — ATTACKS x1.5' : 'ATTACKS x2 — THE FLOOR IS RISING',
+        { color: '255,45,85', big: true, duration: 2200 });
+      Effects.flashScreen('255,45,85', 0.2);
+      AudioManager.suddenDeath();
+    }
+    if (this.sdStage === 2 && this.elapsed >= this.nextRiseAt) {
+      this.nextRiseAt += SUDDEN_DEATH.RISE_EVERY_MS;
+      this.players.forEach(p => { if (p.alive) p.receiveGarbage(1, null); });
+      AudioManager.garbageWarn();
+    }
   },
 
   /** True when the pause menu itself (not one of its sub-screens) is in front. */
@@ -369,14 +416,26 @@ const MatchManager = {
     vibrationManager.rumblePlayer(p.id, RUMBLE_PROFILES.GAME_OVER);
     Effects.eliminate(p.id);
 
-    if (this.mode === 'teams') return;
+    // Credit the knock-out to whoever sent garbage in the last 15 seconds.
+    const killer = GameClock.now() - p.lastAttackedAt < 15000 && this.players.find(x => x.id === p.lastAttackerId && x.team !== p.team);
+    let credit = '';
+    if (killer) {
+      killer.kos++;
+      credit = `P${killer.id} KNOCKED OUT P${p.id}`;
+      Effects.floatText(killer.id, 'K.O. +1', '255,210,95', 1.5);
+    }
+
+    if (this.mode === 'teams') {
+      if (credit) Effects.showDramaBanner(credit, { color: '255,210,95', duration: 1500 });
+      return;
+    }
     const alive = this.players.filter(x => x.alive);
     if (alive.length === 2) {
       alive.forEach(x => document.getElementById('frame' + x.id).classList.add('final-glow'));
-      Effects.showDramaBanner('FINAL SHOWDOWN', { color: '255,210,95', big: true, duration: 2200 });
+      Effects.showDramaBanner((credit ? credit + ' — ' : '') + 'FINAL SHOWDOWN', { color: '255,210,95', big: true, duration: 2200 });
       AudioManager.finalShowdown();
     } else if (alive.length > 1) {
-      Effects.showDramaBanner(`${alive.length} PLAYERS REMAIN`, { color: '107,214,255', duration: 1500 });
+      Effects.showDramaBanner((credit ? credit + ' — ' : '') + `${alive.length} PLAYERS REMAIN`, { color: '107,214,255', duration: 1500 });
     }
   },
 
@@ -427,7 +486,6 @@ const MatchManager = {
     AudioManager.playMusic('victory');
     document.getElementById('matchState').textContent = this.series.over ? 'MATCH OVER' : 'ROUND OVER';
     this.players.forEach(p => vibrationManager.rumblePlayer(p.id, winnerIds.includes(p.id) ? RUMBLE_PROFILES.VICTORY : RUMBLE_PROFILES.GAME_OVER));
-    Effects.clearAll();
     document.querySelectorAll('.final-glow').forEach(el => el.classList.remove('final-glow'));
     if (this.series.over) winners.forEach(p => Effects.victory(document.getElementById('frame' + p.id)));
     Effects.showDramaBanner(`${name} WINS${this.series.over ? '' : ' THE ROUND'}`,
@@ -456,22 +514,33 @@ const MatchManager = {
     document.getElementById('resultsTitle').textContent = info.title;
     document.getElementById('resultsNote').textContent = info.note;
     document.getElementById('resRematchBtn').textContent = info.again;
-    const mostAttacks = Math.max(...ranking.map(p => p.attacksSent));
+    // One award per category, only when someone actually earned it.
+    const awards = {};
+    if (ranking.length > 1) {
+      [['Top Attacker', p => p.attacksSent, 1], ['Best Defender', p => p.linesBlocked, 1],
+        ['Combo King', p => p.highestCombo, 2], ['KO King', p => p.kos, 1]].forEach(([title, value, minimum]) => {
+        const best = Math.max(...ranking.map(value));
+        if (best >= minimum) ranking.forEach(p => { if (value(p) === best) (awards[p.id] = awards[p.id] || []).push(title); });
+      });
+    }
     document.getElementById('resultsPanel').innerHTML = ranking.map((p, i) => {
       const color = PLAYER_COLORS[p.id - 1];
       const won = info.winners.includes(p.id);
-      const badge = p.attacksSent === mostAttacks && mostAttacks > 0 ? ' ★' : '';
+      const badges = (awards[p.id] || []).map(a => `<span class="award">★ ${a}</span>`).join('');
       return `<div class="results-row ${won ? 'winner-row' : ''}">
         <div class="rr-rank" style="color:${color};">#${i + 1}</div>
         <div class="rr-name" style="color:${color};">${this._label(p.assignment, p.id, p.team)}</div>
         <div class="rr-stats">
           <span>Score ${p.score.toLocaleString()}</span>
           <span>Lines ${p.lines}</span>
-          <span>Sent ${p.attacksSent}${badge}</span>
+          <span>Sent ${p.attacksSent}</span>
+          <span>Blocked ${p.linesBlocked}</span>
+          <span>KOs ${p.kos}</span>
           <span>Received ${p.garbageReceived}</span>
           <span>Best Combo ${p.highestCombo}</span>
           <span>Survived ${formatTime(p.timeSurvivedMs)}</span>
         </div>
+        ${badges ? `<div class="rr-awards">${badges}</div>` : ''}
       </div>`;
     }).join('');
     overlay.classList.remove('hidden');
@@ -526,6 +595,7 @@ const MatchManager = {
       InputSystem.update(dt, this.players);
       AIController.update(dt, this.players);
       this._updateSharedLevel();
+      this._updateSuddenDeath();
       ItemsSystem.update(dt, this.players);
       this.players.forEach(p => updatePlayerPhysics(p, dt));
       if (this.playerCount > 1) handleGarbageTransfer(this.players);
@@ -560,13 +630,19 @@ function handleGarbageTransfer(players) {
     let atk = p.pendingAttackOut;
     p.pendingAttackOut = 0;
     if (atk <= 0) return;
+    atk = Math.round(atk * MatchManager.attackScale());
+    const total = atk;
     atk = cancelGarbage(p.garbageQueue, atk);
+    if (total > atk) {
+      p.linesBlocked += total - atk;
+      Effects.counter(p.id, total - atk);
+      AudioManager.fromPlayer(p.id, () => AudioManager.counter());
+    }
     if (atk <= 0) return;
-    const targets = players.filter(t => t.alive && t.team !== p.team);
-    if (targets.length === 0) return;
-    p.targetCursor %= targets.length;
-    const target = targets[p.targetCursor++];
-    if (target.receiveGarbage(atk, p.id)) announceIncomingGarbage(p, target, atk);
+    const target = pickTarget(p, MatchManager.opponentsOf(p));
+    if (!target) return;
+    const sent = target.receiveGarbage(atk, p.id);
+    if (sent) announceIncomingGarbage(p, target, sent);
   });
 }
 
@@ -577,7 +653,10 @@ function announceIncomingGarbage(source, target, amount) {
   AudioManager.garbageWarn();
   vibrationManager.rumbleGarbageWarning(target.id);
   Effects.incomingWarning(target.id);
-  if (source && source.id !== target.id) Effects.attackBeam(source.id, target.id, amount);
+  if (source && source.id !== target.id) {
+    Effects.attackOrb(source.id, target.id, amount);
+    AudioManager.attackLaunch(amount, source.id);
+  }
 }
 
 function showAttackWarning(playerId, amount, fromId) {

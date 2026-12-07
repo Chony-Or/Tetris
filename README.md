@@ -29,11 +29,14 @@ Versus modes can be a single match, best of 3 or best of 5. Solo bests, longest 
 - SRS rotation with wall kicks, plus 180° rotation.
 - T-spins (full and mini), combos, back-to-back and perfect clears.
 - Garbage waits 1 second before it can land, lands after a lock that clears nothing, and can be cancelled by your own attacks. Each attack has one hole column.
-- Everyone shares one gravity speed, set by the leader's line count.
+- Speed is shared and set by the leader's line count, or each player's own (Match Setup).
+- **Help** (per player, Match Setup): slower pieces and less incoming garbage.
+- **Targeting** (3–4 players): garbage rotates between opponents, or aim at the leader, whoever hit you last, or at random.
+- **Sudden death** (optional): attacks x1.5 after 3 minutes; after 4, attacks x2 and the floor rises.
 
 ## Power-ups (optional)
 
-Turn on **Items & Power-ups** in Match Setup. Clearing 1–3 rows may drop an item; clearing 4 gives 5 seconds of invincibility and a choice of three.
+Turn on **Items & Power-ups** in Match Setup. Clearing 1–3 rows may drop an item; clearing 4 gives 3 seconds of invincibility and a choice of three. Shield and Reflect ignore 1-line garbage.
 
 | Tier | Self | Attack |
 |---|---|---|
@@ -54,6 +57,7 @@ To add or tune one, edit `ITEM_DEFS` and `ITEM_EFFECTS` in `js/items.js`.
 | Rotate 180 | F | M | Stick click |
 | Hold | Left Shift | Right Shift | Bumpers / triggers |
 | Use item | C | / | Y |
+| Change target | R | N | Back / Select |
 | Pause | Esc | Esc | Start |
 
 Keys can be remapped in **Settings → Controls**, which also sets move delay, repeat interval and soft drop speed.

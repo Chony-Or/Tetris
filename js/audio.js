@@ -108,8 +108,36 @@ const AudioManager = {
     if (glideTo) osc.frequency.exponentialRampToValueAtTime(glideTo, t0 + dur);
     gain.gain.setValueAtTime(vol, t0);
     gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
-    osc.connect(gain); gain.connect(bus);
+    osc.connect(gain); this._route(gain, bus);
     osc.start(t0); osc.stop(t0 + dur + 0.02);
+  },
+
+  // Effects are panned toward the board of the player they belong to.
+  _pan: 0,
+  _route(node, bus) {
+    if (!this._pan || bus !== this.buses.sfx || !this.ctx.createStereoPanner) { node.connect(bus); return; }
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.value = this._pan;
+    node.connect(panner); panner.connect(bus);
+  },
+  panFor(playerId) {
+    const n = typeof MatchManager !== 'undefined' ? MatchManager.playerCount : 1;
+    return n < 2 ? 0 : ((playerId - 1) / (n - 1) * 2 - 1) * 0.7;
+  },
+  fromPlayer(playerId, play) {
+    const before = this._pan;
+    this._pan = this.panFor(playerId);
+    try { return play(); } finally { this._pan = before; }
+  },
+
+  // Notes in quick succession, timed on the audio clock.
+  _run(bus, freqs, step, dur, type, vol) {
+    if (!this.ctx) return;
+    freqs.forEach((f, i) => this._tone(bus, f, dur, type, vol, 0, this.ctx.currentTime + i * step));
+  },
+  _burst(dur, vol, freq, type) {
+    if (!this.ctx || this.sfxMuted) return;
+    this._noise(this.buses.sfx, this.ctx.currentTime, dur, vol, freq, type);
   },
 
   _pooledTone(key, bus, freq, dur, type, vol, glideTo) {
@@ -126,22 +154,34 @@ const AudioManager = {
   move() { this._pooledTone('move', this.buses.sfx, 220, 0.03, 'square', 0.13); },
   rotate() { this._pooledTone('rotate', this.buses.sfx, 330, 0.05, 'square', 0.18); },
   hold() { this._tone(this.buses.sfx, 180, 0.08, 'triangle', 0.22); },
-  lock() { this._tone(this.buses.sfx, 140, 0.07, 'square', 0.22); },
+  lock() { this._tone(this.buses.sfx, 140, 0.07, 'square', 0.2); this._burst(0.04, 0.12, 900, 'lowpass'); },
   softdrop() { this._pooledTone('softdrop', this.buses.sfx, 110, 0.02, 'square', 0.07); },
-  harddrop() { this._tone(this.buses.sfx, 90, 0.09, 'sawtooth', 0.28); this._tone(this.buses.sfx, 55, 0.12, 'sine', 0.2); },
+  harddrop() { this._tone(this.buses.sfx, 120, 0.12, 'sine', 0.35, 45); this._burst(0.07, 0.2, 1400, 'lowpass'); },
+  // A rising chord: one more note for each extra row, plus a crash for a Tetris.
   clear(n) {
-    const freqs = [440, 554, 659, 880];
-    this._tone(this.buses.sfx, freqs[Math.min(n - 1, 3)], 0.18, 'square', 0.3);
-    if (n >= 2) this._tone(this.buses.sfx, freqs[Math.min(n - 1, 3)] * 1.5, 0.14, 'triangle', 0.16);
-    if (n >= 4) { setTimeout(() => this._tone(this.buses.sfx, 1100, 0.28, 'square', 0.3), 80); setTimeout(() => this._tone(this.buses.sfx, 1400, 0.3, 'triangle', 0.22), 150); }
+    const notes = [523, 659, 784, 1047, 1319];
+    this._run(this.buses.sfx, notes.slice(0, Math.min(n, 4) + 1), 0.045, 0.16, 'square', 0.22);
+    if (n >= 4) { this._burst(0.35, 0.16, 3000); this._tone(this.buses.sfx, 131, 0.4, 'triangle', 0.3); }
   },
-  combo(count) { this._tone(this.buses.sfx, 500 + Math.min(count, 12) * 40, 0.09, 'triangle', 0.22); },
+  // Climbs one semitone per combo step.
+  combo(count) { this._tone(this.buses.sfx, this._freq(72 + Math.min(count, 14)), 0.12, 'triangle', 0.26); },
+  attackLaunch(amount, playerId) {
+    this.fromPlayer(playerId, () => this._tone(this.buses.sfx, 300, 0.18, 'sawtooth', 0.14 + Math.min(amount, 8) * 0.015, 900 + amount * 60));
+  },
+  attackLand(amount, playerId) {
+    this.fromPlayer(playerId, () => {
+      this._tone(this.buses.sfx, 200, 0.18, 'square', 0.2 + Math.min(amount, 8) * 0.02, 60);
+      this._burst(0.1, 0.18, 2000, 'lowpass');
+    });
+  },
+  counter() { this._run(this.buses.sfx, [988, 1319], 0.05, 0.1, 'triangle', 0.24); },
+  suddenDeath() { this._run(this.buses.ui, [880, 622, 880, 622, 880], 0.16, 0.15, 'sawtooth', 0.26); },
   backToBack() { this._tone(this.buses.sfx, 620, 0.12, 'sawtooth', 0.24, 950); },
-  tspin() { this._tone(this.buses.sfx, 700, 0.15, 'sawtooth', 0.28, 1200); },
-  perfectClear() { [660, 880, 1100, 1320].forEach((f, i) => setTimeout(() => this._tone(this.buses.sfx, f, 0.25, 'square', 0.3), i * 90)); },
+  tspin() { this._tone(this.buses.sfx, 700, 0.15, 'sawtooth', 0.28, 1200); this._run(this.buses.sfx, [932, 1397], 0.07, 0.12, 'square', 0.16); },
+  perfectClear() { this._run(this.buses.sfx, [660, 880, 1100, 1320, 1760], 0.09, 0.25, 'square', 0.3); },
   garbageSent() { this._tone(this.buses.sfx, 320, 0.1, 'sawtooth', 0.22, 200); },
   garbageWarn() { this._tone(this.buses.sfx, 160, 0.2, 'sawtooth', 0.18); },
-  garbageImpact() { this._tone(this.buses.sfx, 80, 0.22, 'square', 0.3); },
+  garbageImpact() { this._tone(this.buses.sfx, 80, 0.25, 'square', 0.3, 40); this._burst(0.18, 0.22, 600, 'lowpass'); },
   countdown() { this._tone(this.buses.ui, 400, 0.1, 'square', 0.28); },
   go() { this._tone(this.buses.ui, 800, 0.25, 'square', 0.36); },
   pauseSound() { this._tone(this.buses.ui, 300, 0.08, 'triangle', 0.2); },
@@ -160,7 +200,11 @@ const AudioManager = {
   playerLeave() { this._tone(this.buses.ui, 440, 0.08, 'triangle', 0.18, 220); },
 
   /* =================== ELIMINATION / MATCH DRAMA =================== */
-  elimination() { this._tone(this.buses.sfx, 300, 0.08, 'sawtooth', 0.3); setTimeout(() => this._tone(this.buses.sfx, 160, 0.35, 'sawtooth', 0.32, 60), 90); },
+  elimination() {
+    this._tone(this.buses.sfx, 300, 0.08, 'sawtooth', 0.3);
+    this._burst(0.5, 0.3, 800, 'lowpass');
+    setTimeout(() => this._tone(this.buses.sfx, 160, 0.45, 'sawtooth', 0.32, 40), 90);
+  },
   finalShowdown() { [392, 466, 523].forEach((f, i) => setTimeout(() => this._tone(this.buses.sfx, f, 0.3, 'sawtooth', 0.28), i * 140)); },
   controllerWarn() { this._tone(this.buses.ui, 220, 0.15, 'square', 0.2, 140); },
   controllerReconnect() { this._tone(this.buses.ui, 440, 0.1, 'triangle', 0.2, 660); },
@@ -226,9 +270,9 @@ const AudioManager = {
 
   _freq(midi) { return 440 * Math.pow(2, (midi - 69) / 12); },
 
-  _noise(bus, at, dur, vol, highpass) {
+  _noise(bus, at, dur, vol, cutoff, filterType) {
     if (!this._noiseBuffer) {
-      this._noiseBuffer = this.ctx.createBuffer(1, this.ctx.sampleRate / 4, this.ctx.sampleRate);
+      this._noiseBuffer = this.ctx.createBuffer(1, this.ctx.sampleRate, this.ctx.sampleRate);
       const data = this._noiseBuffer.getChannelData(0);
       for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
     }
@@ -236,10 +280,10 @@ const AudioManager = {
     const filter = this.ctx.createBiquadFilter();
     const gain = this.ctx.createGain();
     src.buffer = this._noiseBuffer;
-    filter.type = 'highpass'; filter.frequency.value = highpass;
+    filter.type = filterType || 'highpass'; filter.frequency.value = cutoff;
     gain.gain.setValueAtTime(vol, at);
     gain.gain.exponentialRampToValueAtTime(0.001, at + dur);
-    src.connect(filter); filter.connect(gain); gain.connect(bus);
+    src.connect(filter); filter.connect(gain); this._route(gain, bus);
     src.start(at); src.stop(at + dur);
   },
 

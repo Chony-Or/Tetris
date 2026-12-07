@@ -83,6 +83,7 @@ const InputSystem = {
     else if (action === 'soft') ItemsSystem.interceptPickerVertical(p, 1); // picker: move down
     else if (action === 'hold') p.hold();
     else if (action === 'item') ItemsSystem.tryUse(p);
+    else if (action === 'target') MatchManager.cycleTarget(p);
     p.keysPressed++;
   },
 
@@ -166,6 +167,7 @@ const GamepadSystem = {
       if (justPressed(profile.ITEM)) ItemsSystem.tryUse(p);
     }
     if (!confirmed && anyJustPressed(profile.HOLD)) p.hold();
+    if (justPressed(profile.TARGET)) MatchManager.cycleTarget(p);
 
     // Hard drop: button or a hard push up on the left stick.
     const stickY = pad.axes[profile.LEFT_STICK_Y ?? 1] || 0;

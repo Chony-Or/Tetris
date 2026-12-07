@@ -46,6 +46,7 @@ const CONTROLLER_PROFILES = {
       ROTATE_180: [10, 11], // stick clicks
       HOLD: [4, 5, 6, 7], // LB, RB, LT, RT
       ITEM: 3, // Y — use held item/power-up (only matters when Items mode is on)
+      TARGET: 8, // Back / Select — choose who your garbage hits (3-4 players)
       HARD_DROP: [12,2],
       SOFT_DROP_BTNS: [13],
       LEFT: 14,
@@ -67,6 +68,7 @@ const CONTROLLER_PROFILES = {
       ROTATE_180: [10, 11],
       HOLD: [4, 5, 6, 7], // LB, RB, LT, RT
       ITEM: 3, // Y — use held item/power-up (only matters when Items mode is on)
+      TARGET: 8,
       HARD_DROP: [12],
       SOFT_DROP_BTNS: [13],
       LEFT: 14,
@@ -122,18 +124,18 @@ const DEFAULT_KEYBOARD_MAPS = {
   KB1: {
     label: 'Keyboard (WASD)',
     left: 'KeyA', right: 'KeyD', soft: 'KeyS', hard: 'KeyW',
-    ccw: 'KeyQ', cw: 'KeyE', r180: 'KeyF', hold: 'ShiftLeft', item: 'KeyC'
+    ccw: 'KeyQ', cw: 'KeyE', r180: 'KeyF', hold: 'ShiftLeft', item: 'KeyC', target: 'KeyR'
   },
   KB2: {
     label: 'Keyboard (Arrows)',
     left: 'ArrowLeft', right: 'ArrowRight', soft: 'ArrowDown', hard: 'ArrowUp',
-    ccw: 'Comma', cw: 'Period', r180: 'KeyM', hold: 'ShiftRight', item: 'Slash'
+    ccw: 'Comma', cw: 'Period', r180: 'KeyM', hold: 'ShiftRight', item: 'Slash', target: 'KeyN'
   }
 };
-const KEY_ACTIONS = ['left', 'right', 'soft', 'hard', 'ccw', 'cw', 'r180', 'hold', 'item'];
+const KEY_ACTIONS = ['left', 'right', 'soft', 'hard', 'ccw', 'cw', 'r180', 'hold', 'item', 'target'];
 const KEY_ACTION_LABELS = {
   left: 'Move Left', right: 'Move Right', soft: 'Soft Drop', hard: 'Hard Drop',
-  ccw: 'Rotate Left', cw: 'Rotate Right', r180: 'Rotate 180', hold: 'Hold', item: 'Use Item'
+  ccw: 'Rotate Left', cw: 'Rotate Right', r180: 'Rotate 180', hold: 'Hold', item: 'Use Item', target: 'Change Target'
 };
 // Used by menus (pause, start match, leave slot), so they can't be bound.
 const RESERVED_KEYS = ['Escape', 'Enter', 'Backspace'];

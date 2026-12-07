@@ -121,7 +121,7 @@ const ManualGuide = {
         <article class="manual-control-group"><h3>Keyboard / Right</h3><p>${keyboardLines('KB2').join('<br>')}</p></article>
         <article class="manual-control-group"><h3>Gamepad</h3><p>${GAMEPAD_LINES.join('<br>')}</p></article>
       </section>
-      <div class="manual-note"><p><strong>Match pace:</strong> everyone shares the same gravity speed. The level rises from the highest line count in the match; the default is one level per 10 lines. <strong>Garbage</strong> waits a moment before landing, and your own attacks cancel it. <strong>Modes:</strong> Battle, 2v2 Teams, 40-Line Sprint and 2-Minute Score Attack, with best-of-3 or 5 series. Open the <strong>Practice</strong> tab to move, rotate, and drop sample pieces without affecting a match.</p></div>`;
+      <div class="manual-note"><p><strong>Match pace:</strong> by default everyone shares the speed set by the leader's line count (one level per 10 lines); Match Setup can give each player their own. <strong>Help</strong> gives a player slower pieces and less garbage. In 3–4 player games, <strong>R</strong>, <strong>N</strong> or <strong>Back / Select</strong> chooses who your garbage hits. <strong>Sudden death</strong> makes attacks stronger after 3 minutes, and the floor rises after 4. <strong>Garbage</strong> waits a moment before landing, and your own attacks cancel it. <strong>Modes:</strong> Battle, 2v2 Teams, 40-Line Sprint and 2-Minute Score Attack, with best-of-3 or 5 series. Open the <strong>Practice</strong> tab to move, rotate, and drop sample pieces without affecting a match.</p></div>`;
   },
 
   _renderItems(content) {

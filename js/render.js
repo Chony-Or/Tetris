@@ -131,6 +131,9 @@ function renderSidePanels(p, playing) {
   if (p.combo > 0) setText('comboPill' + id, 'COMBO x' + p.combo);
   document.getElementById('comboPill' + id).classList.toggle('show', p.combo > 0);
 
+  const aiming = playing && p.alive && MatchManager.opponentsOf(p).length > 1;
+  setText('target' + id, aiming ? '🎯 ' + TARGET_LABELS[p.targetMode] : '');
+
   let stackTop = TOTAL_ROWS;
   for (let r = HIDDEN; r < TOTAL_ROWS; r++) { if (p.grid[r].some(c => c)) { stackTop = r; break; } }
   const inDanger = p.alive && (stackTop - HIDDEN) < 4;

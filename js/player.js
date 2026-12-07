@@ -38,6 +38,10 @@ Player.prototype.reset = function () {
   this.score = 0; this.lines = 0; this.level = 1; this.combo = -1; this.b2b = 0;
   this.piecesPlaced = 0; this.attacksSent = 0; this.keysPressed = 0;
   this.garbageReceived = 0; this.highestCombo = 0;
+  this.linesBlocked = 0; this.kos = 0;
+  this.targetMode = this.targetMode || 'rotate'; // kept between rounds
+  this.lastAttackerId = null; this.lastAttackedAt = 0;
+  this.helpCarry = 0; // fractions of garbage saved up under a handicap
   this.eliminated = false; this.placement = null; this.timeSurvivedMs = 0;
 
   this.garbageQueue = []; // [{lines, hole, readyAt, fromId}]
@@ -60,6 +64,10 @@ Player.prototype.reset = function () {
 
   this.spawnNext();
 };
+
+Object.defineProperty(Player.prototype, 'help', {
+  get() { return HELP_LEVELS[(this.assignment && this.assignment.help) || 0]; }
+});
 
 Object.defineProperty(Player.prototype, 'pendingGarbageTotal', {
   get() { return this.garbageQueue.reduce((a, g) => a + g.lines, 0); }
@@ -241,16 +249,22 @@ Player.prototype.lockPiece = function () {
 /**
  * Queues incoming garbage. It waits GARBAGE_DELAY_MS (the warning window),
  * can be cancelled by your own attacks, and lands on a later lock.
- * Returns false if a Shield/Reflect absorbed it.
+ * Returns the number of lines queued: 0 if a Shield/Reflect or the
+ * player's handicap absorbed it.
  */
 Player.prototype.receiveGarbage = function (amount, fromId, reflected) {
-  if (amount <= 0) return false;
-  if (typeof ItemsSystem !== 'undefined' && ItemsSystem.interceptGarbage(this, amount, fromId, reflected)) return false;
+  if (amount <= 0) return 0;
+  if (typeof ItemsSystem !== 'undefined' && ItemsSystem.interceptGarbage(this, amount, fromId, reflected)) return 0;
+  this.helpCarry += amount * this.help.garbage;
+  const lines = Math.floor(this.helpCarry + 1e-9);
+  this.helpCarry -= lines;
+  if (!lines) return 0;
+  if (fromId && fromId !== this.id) { this.lastAttackerId = fromId; this.lastAttackedAt = GameClock.now(); }
   this.garbageQueue.push({
-    lines: amount, hole: Math.floor(Math.random() * COLS),
+    lines, hole: Math.floor(Math.random() * COLS),
     readyAt: GameClock.now() + GARBAGE_DELAY_MS, fromId: fromId || null
   });
-  return true;
+  return lines;
 };
 
 Player.prototype.applyGarbage = function () {
@@ -272,6 +286,14 @@ Player.prototype.applyGarbage = function () {
   if (typeof Effects !== 'undefined') Effects.garbageImpact(this.id, total);
 };
 
+// A player's own actions sound from that player's side of the screen.
+['move', 'tryRotate', 'hold', 'hardDrop', 'lockPiece', 'stepDown', 'applyGarbage'].forEach(name => {
+  const action = Player.prototype[name];
+  Player.prototype[name] = function (...args) {
+    return AudioManager.fromPlayer(this.id, () => action.apply(this, args));
+  };
+});
+
 /** Advances gravity and lock delay by dt ms. Only called while the match is playing. */
 function updatePlayerPhysics(p, dt) {
   if (!p.alive) return;
@@ -285,7 +307,7 @@ function updatePlayerPhysics(p, dt) {
   }
   p.isLocking = false; p.lockTimer = 0;
   const mult = (typeof ItemsSystem !== 'undefined') ? ItemsSystem.gravityMultiplier(p) : 1;
-  let interval = p.gravityInterval * mult;
+  let interval = p.gravityInterval * mult * p.help.gravity;
   if (p.softDropping) interval /= Prefs.get('sdf');
   // Time saved up at a slower speed (before soft drop or Heavy) must not turn into a jump.
   p.gravityTimer = Math.min(p.gravityTimer, interval) + dt;

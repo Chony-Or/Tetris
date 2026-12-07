@@ -186,6 +186,38 @@ function insertGarbage(grid, lines, hole) {
   }
 }
 
+/* ===================== TARGETING ===================== */
+// Who your garbage goes to when there is more than one opponent.
+const TARGET_MODES = ['rotate', 'leader', 'payback', 'random'];
+const TARGET_LABELS = { rotate: 'ROTATE', leader: 'LEADER', payback: 'PAYBACK', random: 'RANDOM' };
+
+/** `targets` = living opponents. Payback = whoever hit you last. */
+function pickTarget(attacker, targets) {
+  if (!targets.length) return null;
+  const mode = attacker.targetMode;
+  if (mode === 'leader') return targets.reduce((a, b) => (b.lines - a.lines || b.score - a.score) > 0 ? b : a);
+  if (mode === 'random') return targets[Math.floor(Math.random() * targets.length)];
+  if (mode === 'payback') {
+    const last = targets.find(t => t.id === attacker.lastAttackerId);
+    if (last) return last;
+  }
+  attacker.targetCursor %= targets.length;
+  return targets[attacker.targetCursor++];
+}
+
+/* ===================== HANDICAP / SUDDEN DEATH ===================== */
+// Per-player help: share of incoming garbage received, and how much slower pieces fall.
+const HELP_LEVELS = [
+  { label: 'Off', garbage: 1, gravity: 1 },
+  { label: 'Some', garbage: 2 / 3, gravity: 1.3 },
+  { label: 'Lots', garbage: 0.5, gravity: 1.7 }
+];
+const SUDDEN_DEATH = { START_MS: 180000, STAGE2_MS: 240000, RISE_EVERY_MS: 12000 };
+/** 0 = normal play, 1 = attacks x1.5, 2 = attacks x2 and the floor rises. */
+function suddenDeathStage(elapsed) {
+  return elapsed >= SUDDEN_DEATH.STAGE2_MS ? 2 : elapsed >= SUDDEN_DEATH.START_MS ? 1 : 0;
+}
+
 /* ===================== GRAVITY / AUTO-SHIFT ===================== */
 function gravityForLevel(level) { return Math.max(80, 800 - (level - 1) * 60); }
 
@@ -213,6 +245,7 @@ if (typeof module !== 'undefined') {
   module.exports = {
     COLS, ROWS, HIDDEN, TOTAL_ROWS, PIECES, SHAPES, GameClock, Bag,
     emptyGrid, cellsForShape, gridCollides, tryRotation, detectTspin, isLockOut, clearFullRows,
-    clearScore, baseAttack, comboBonus, cancelGarbage, insertGarbage, gravityForLevel, autoShift
+    clearScore, baseAttack, comboBonus, cancelGarbage, insertGarbage, gravityForLevel, autoShift,
+    TARGET_MODES, pickTarget, HELP_LEVELS, SUDDEN_DEATH, suddenDeathStage
   };
 }

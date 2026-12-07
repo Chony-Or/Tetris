@@ -262,31 +262,59 @@ const Effects = {
     }
   },
 
-  /** Animated attack trail from attacker's board to target's board, in screen space. */
-  attackBeam(fromPlayerId, toPlayerId, amount) {
+  floatText(playerId, text, color, scale) { this._spawnFloatText(playerId, text, color, scale || 1.1, true, true); },
+
+  /** Attack orbs fly from the attacker's board into the target's garbage bar. */
+  attackOrb(fromPlayerId, toPlayerId, amount) {
     if (!this.enabled) return;
-    const fromFrame = this.boards[fromPlayerId] && this.boards[fromPlayerId].frame;
-    const toFrame = this.boards[toPlayerId] && this.boards[toPlayerId].frame;
-    if (!fromFrame || !toFrame) return;
-    const fr = fromFrame.getBoundingClientRect(), tr = toFrame.getBoundingClientRect();
-    const start = { x: fr.left + fr.width / 2, y: fr.top + fr.height / 2 };
-    const end = { x: tr.left + tr.width / 2, y: tr.top + tr.height / 2 };
-    const color = amount >= 6 ? '255,84,112' : '255,157,61';
-    this.globalParticles.push({
-      type: 'beam', start, end, life: 1, decay: 0.045, color, amount,
-      wobble: Math.random() * 10
-    });
-    if (this.lowPerf) return;
-    const n = Math.min(18, 6 + amount);
-    for (let i = 0; i < n; i++) {
+    const from = this.boards[fromPlayerId], to = this.boards[toPlayerId];
+    const bar = document.getElementById('garbageFill' + toPlayerId);
+    if (!from || !to || !bar) return;
+    const fr = from.frame.getBoundingClientRect(), br = bar.parentElement.getBoundingClientRect();
+    const sx = fr.left + fr.width / 2, sy = fr.top + fr.height * 0.7;
+    const ex = br.left + br.width / 2, ey = br.bottom - br.height * 0.15;
+    const color = PLAYER_COLORS[fromPlayerId - 1].slice(1).match(/.{2}/g).map(h => parseInt(h, 16)).join(',');
+    const count = this.lowPerf ? 1 : Math.min(6, amount);
+    for (let i = 0; i < count; i++) {
       if (this.globalParticles.length > this.MAX_GLOBAL_PARTICLES) break;
-      const t = Math.random();
       this.globalParticles.push({
-        type: 'spark',
-        x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t,
-        vx: (Math.random() - 0.5) * 2, vy: (Math.random() - 0.5) * 2,
-        life: 1, decay: 0.03 + Math.random() * 0.03, color, size: 1.5 + Math.random() * 2
+        type: 'orb', sx, sy, ex, ey,
+        cx: (sx + ex) / 2 + (Math.random() - 0.5) * 80,
+        cy: Math.min(sy, ey) - 140 - Math.random() * 120,
+        t: -i * 0.09, life: 1, decay: 0, color, size: 4 + Math.min(8, amount) * 0.8,
+        target: toPlayerId, amount, first: i === 0
       });
+    }
+  },
+
+  _orbPoint(p, t) {
+    const u = 1 - t;
+    return [u * u * p.sx + 2 * u * t * p.cx + t * t * p.ex, u * u * p.sy + 2 * u * t * p.cy + t * t * p.ey];
+  },
+
+  _orbArrive(p) {
+    const b = this.boards[p.target];
+    if (b) b.impactFlash = Math.max(b.impactFlash, Math.min(0.8, 0.2 + p.amount / 10));
+    if (p.first) AudioManager.attackLand(p.amount, p.target);
+    const n = this.lowPerf ? 4 : 10;
+    for (let i = 0; i < n; i++) {
+      this.globalParticles.push({
+        type: 'spark', x: p.ex, y: p.ey, vx: (Math.random() - 0.5) * 7, vy: (Math.random() - 0.5) * 7,
+        life: 1, decay: 0.05, color: p.color, size: 2 + Math.random() * 2, gravity: 0.08
+      });
+    }
+  },
+
+  /** Your attack cancelled incoming garbage. */
+  counter(playerId, lines) {
+    const b = this.boards[playerId]; if (!b || !this.enabled) return;
+    this._spawnFloatText(playerId, `BLOCKED ${lines}`, '107,214,255', 1.2, true, true);
+    if (!this._cap(b.particles, 14, this.MAX_PARTICLES_PER_BOARD)) return;
+    for (let i = 0; i < 14; i++) {
+      b.particles.push(this._mkParticle(b.w - 4, b.h - Math.random() * b.h * 0.3, {
+        angle: Math.PI + (Math.random() - 0.5) * 1.6, speed: 2 + Math.random() * 3, gravity: 0.05,
+        color: '107,214,255', size: 2 + Math.random() * 2, shape: 'diamond'
+      }));
     }
   },
 
@@ -428,12 +456,19 @@ const Effects = {
       if (b.holdGlow > 0) b.holdGlow = Math.max(0, b.holdGlow - 0.05 * dt);
     });
 
+    const arrived = [];
     this.globalParticles = this.globalParticles.filter(p => p.life > 0);
     this.globalParticles.forEach(p => {
       p.life -= p.decay * dt;
+      if (p.type === 'orb') {
+        p.t += dt / 30; // about half a second of flight
+        if (p.t >= 1 && p.life > 0) { p.life = 0; arrived.push(p); }
+        return;
+      }
       if (p.type === 'confetti') { p.x += p.vx * dt; p.y += p.vy * dt; p.rot += p.rotSpeed * dt; }
       else if (p.type === 'spark') { p.vy += (p.gravity || 0) * dt; p.x += p.vx * dt; p.y += p.vy * dt; }
     });
+    arrived.forEach(p => this._orbArrive(p));
     if (this.screenFlash.alpha > 0) this.screenFlash.alpha = Math.max(0, this.screenFlash.alpha - 0.05 * dt);
   },
 
@@ -549,20 +584,19 @@ const Effects = {
     this.globalParticles.forEach(p => {
       ctx.save();
       ctx.globalAlpha = Math.max(0, p.life);
-      if (p.type === 'beam') {
-        const grad = ctx.createLinearGradient(p.start.x, p.start.y, p.end.x, p.end.y);
-        grad.addColorStop(0, `rgba(${p.color},0.9)`);
-        grad.addColorStop(1, `rgba(${p.color},0.15)`);
-        ctx.strokeStyle = grad;
-        ctx.lineWidth = 3 + Math.min(6, p.amount);
-        ctx.shadowColor = `rgb(${p.color})`;
-        ctx.shadowBlur = 14;
-        ctx.beginPath();
-        const midX = (p.start.x + p.end.x) / 2 + Math.sin(performance.now() / 60) * p.wobble;
-        const midY = (p.start.y + p.end.y) / 2;
-        ctx.moveTo(p.start.x, p.start.y);
-        ctx.quadraticCurveTo(midX, midY, p.end.x, p.end.y);
-        ctx.stroke();
+      if (p.type === 'orb') {
+        if (p.t >= 0) {
+          ctx.fillStyle = `rgb(${p.color})`;
+          // A short fading tail, then a bright head (no canvas shadows: they are slow).
+          for (let k = 5; k >= 0; k--) {
+            const [x, y] = this._orbPoint(p, Math.max(0, p.t - k * 0.035));
+            ctx.globalAlpha = 1 - k * 0.16;
+            ctx.beginPath(); ctx.arc(x, y, p.size * (1 - k * 0.12), 0, Math.PI * 2); ctx.fill();
+          }
+          const [hx, hy] = this._orbPoint(p, p.t);
+          ctx.fillStyle = '#fff';
+          ctx.beginPath(); ctx.arc(hx, hy, p.size * 0.4, 0, Math.PI * 2); ctx.fill();
+        }
       } else if (p.type === 'confetti') {
         ctx.translate(p.x, p.y); ctx.rotate(p.rot);
         ctx.fillStyle = `rgb(${p.color})`;
