@@ -1,220 +1,313 @@
 /**
  * settings.js
  * =====================================================================
- * SETTINGS MENU + CONTROLS REFERENCE
- * ---------------------------------------------------------------------
- * Renders the Audio Settings overlay (master/music/sfx/ui sliders, mute
- * toggle, reset-to-default, low-performance visuals toggle) and a
- * read-only Controls reference overlay. Both are reachable from the
- * pause menu and the settings gear on the start screen. Values are
- * read from / written to AudioManager + Effects, which persist to
- * localStorage themselves.
+ * Settings (Audio / Gameplay / Display / Controls tabs), keyboard
+ * remapping, the controls reference and the records screen.
  * =====================================================================
  */
 "use strict";
 
-const SettingsMenu = {
-  els: {},
-  returnTo: null, // function to call when closing ('paused' -> reopen pause menu, etc.)
+/** Builds a hidden full-screen menu the first time it is needed. */
+function createOverlay(id, html) {
+  const overlay = document.createElement('div');
+  overlay.className = 'overlay hidden';
+  overlay.id = id;
+  overlay.innerHTML = html;
+  document.body.appendChild(overlay);
+  return overlay;
+}
 
-  init() {
-    if (document.getElementById('settingsOverlay')) return;
-    const overlay = document.createElement('div');
-    overlay.className = 'overlay hidden';
-    overlay.id = 'settingsOverlay';
-    overlay.innerHTML = `
-      <div class="logo" style="font-size:26px;">AUDIO SETTINGS</div>
+/** Shared open/close behaviour for stacked menus. */
+const MenuBase = {
+  overlay: null,
+  returnTo: null,
+  isOpen() { return !!this.overlay && !this.overlay.classList.contains('hidden'); },
+  open(returnTo) {
+    if (!this.overlay) this.build();
+    this.returnTo = returnTo || null;
+    if (this.sync) this.sync();
+    this.overlay.classList.remove('hidden');
+    FocusNav.push(this.overlay, () => this.back());
+  },
+  back() { this.close(); },
+  close() {
+    this.overlay.classList.add('hidden');
+    FocusNav.pop();
+    const done = this.returnTo;
+    this.returnTo = null;
+    if (done) done();
+  }
+};
+
+/* ===================== SETTINGS ===================== */
+// get() returns the stored value; set() applies and saves it.
+const SETTING_TABS = [
+  {
+    id: 'audio', label: 'Audio', rows: [
+      ...[['master', 'Master Volume'], ['music', 'Music Volume'], ['sfx', 'Effects Volume'], ['ui', 'UI Volume']].map(([bus, label]) => ({
+        id: bus, label, min: 0, max: 100, step: 5, unit: '%',
+        get: () => Math.round(AudioManager.volumes[bus] * 100),
+        set: v => AudioManager.setVolume(bus, v / 100)
+      })),
+      { id: 'mute', label: 'Mute All', check: true, get: () => AudioManager.muted, set: v => { AudioManager.setMuted(v); syncMuteButton(); } }
+    ]
+  },
+  {
+    id: 'gameplay', label: 'Gameplay', rows: [
+      {
+        id: 'linesPerLevel', label: 'Lines Per Level', min: 1, max: 30, step: 1,
+        get: () => MatchManager.linesPerLevel, set: v => MatchManager.setLinesPerLevel(v),
+        hint: 'Lines the leader clears to raise everyone’s speed one level. Applies mid-game.'
+      },
+      {
+        id: 'itemDrop', label: 'Item Drop Chance', min: 0, max: 100, step: 5, unit: '%',
+        get: () => Math.round(ItemsSystem.ACQUIRE_CHANCE * 100), set: v => ItemsSystem.setAcquireChance(v),
+        hint: '100% = default drop rates, 0% = no random drops.'
+      },
+      {
+        id: 'itemLines', label: 'Min Rows for Item', min: 1, max: 4, step: 1,
+        get: () => ItemsSystem.LINES_TO_QUALIFY, set: v => ItemsSystem.setLinesToQualify(v),
+        hint: 'Smallest clear that can roll for a power-up. A T-spin counts as +1 row.'
+      }
+    ]
+  },
+  {
+    id: 'display', label: 'Display', rows: [
+      { id: 'brightTheme', label: 'Bright Theme (off = classic dark)', check: true, pref: true },
+      { id: 'screenShake', label: 'Screen Shake', check: true, pref: true },
+      { id: 'fogWaves', label: 'Wavy Fog Power-Up (off = plain fog)', check: true, pref: true },
+      { id: 'reduceFlashing', label: 'Reduce Flashing', check: true, pref: true },
+      { id: 'colorblind', label: 'Colorblind-Friendly Pieces', check: true, pref: true },
+      { id: 'showPps', label: 'Show Pieces Per Second', check: true, pref: true },
+      {
+        id: 'lowPerf', label: 'Low-Performance Visuals', check: true,
+        get: () => Effects.lowPerf,
+        set: v => { Effects.lowPerf = v; try { localStorage.setItem('tetrisai.lowPerf', v ? '1' : '0'); } catch (e) { /* ignore */ } }
+      }
+    ]
+  },
+  {
+    id: 'controls', label: 'Controls', rows: [
+      { id: 'das', label: 'Move Delay', min: 50, max: 400, step: 10, unit: ' ms', pref: true, hint: 'How long a direction is held before it repeats.' },
+      { id: 'arr', label: 'Repeat Interval', min: 0, max: 100, step: 5, unit: ' ms', pref: true, hint: 'Time between repeats. 0 = jump straight to the wall.' },
+      { id: 'sdf', label: 'Soft Drop Speed', min: 4, max: 40, step: 2, unit: '×', pref: true }
+    ]
+  }
+];
+
+const SettingsMenu = Object.assign({}, MenuBase, {
+  tab: 'audio',
+
+  _rows() { return SETTING_TABS.reduce((all, t) => all.concat(t.rows), []); },
+  _get(row) { return row.pref ? Prefs.get(row.id) : row.get(); },
+  _set(row, value) { if (row.pref) Prefs.set(row.id, value); else row.set(value); },
+
+  build() {
+    const rowHtml = row => row.check
+      ? `<div class="settings-row"><label class="settings-check"><input type="checkbox" id="st_${row.id}"> ${row.label}</label></div>`
+      : `<div class="settings-row">
+           <span class="settings-label">${row.label}</span>
+           <input type="range" class="settings-slider" id="st_${row.id}" min="${row.min}" max="${row.max}" step="${row.step}">
+           <span class="settings-val" id="stVal_${row.id}"></span>
+         </div>${row.hint ? `<div class="settings-hint">${row.hint}</div>` : ''}`;
+
+    this.overlay = createOverlay('settingsOverlay', `
+      <div class="logo" style="font-size:26px;">SETTINGS</div>
+      <div class="settings-tabs">${SETTING_TABS.map(t => `<button class="btn tab-btn" data-tab="${t.id}">${t.label}</button>`).join('')}</div>
       <div class="settings-panel">
-        ${this._sliderRow('master', 'Master Volume')}
-        ${this._sliderRow('music', 'Music Volume')}
-        ${this._sliderRow('sfx', 'Effects Volume')}
-        ${this._sliderRow('ui', 'UI Volume')}
-        <div class="settings-row">
-          <label class="settings-check"><input type="checkbox" id="stMuteToggle"> Mute All</label>
-          <label class="settings-check"><input type="checkbox" id="stLowPerf"> Low-Performance Visuals</label>
-        </div>
-        <div class="settings-divider" style="margin:14px 0;border-top:1px solid var(--line);"></div>
-        <div class="settings-section-label" style="opacity:0.7;font-size:13px;letter-spacing:1px;margin-bottom:6px;">GAMEPLAY</div>
-        <div class="settings-row">
-          <span class="settings-label">Lines Per Level</span>
-          <input type="range" min="1" max="30" step="1" value="2" id="stLinesPerLevel" class="settings-slider">
-          <span class="settings-val" id="stVal_linesPerLevel">10</span>
-        </div>
-        <div class="settings-hint" style="opacity:0.55;font-size:12px;margin:-6px 0 10px;">
-          How many lines the leader must clear to raise everyone's speed by one level. Lower = faster-ramping, more intense matches. Applies match-wide, even mid-game.
-        </div>
-        <div class="settings-row">
-          <span class="settings-label">Item Drop Chance</span>
-          <input type="range" min="0" max="100" step="1" value="100" id="stItemDropChance" class="settings-slider">
-          <span class="settings-val" id="stVal_itemDropChance">100%</span>
-        </div>
-        <div class="settings-hint" style="opacity:0.55;font-size:12px;margin:-6px 0 10px;">
-          Scales the per-clear drop chance (defaults: 45% for 1 row, 70% for 2, 90% for 3 - edit ITEM_CONFIG in items.js). 100% = defaults, 0% = no drops. Applies immediately.
-        </div>
-        <div class="settings-row">
-          <span class="settings-label">Min Rows for Power-Up</span>
-          <input type="range" min="1" max="4" step="1" value="1" id="stItemLines" class="settings-slider">
-          <span class="settings-val" id="stVal_itemLines">1</span>
-        </div>
-        <div class="settings-hint" style="opacity:0.55;font-size:12px;margin:-6px 0 10px;">
-          Smallest clear that can roll for a power-up. Larger clears unlock stronger tiers; 4 rows pauses gravity for ${typeof ITEM_CONFIG !== 'undefined' ? ITEM_CONFIG.PICKER_MS / 1000 : 5}s to pick, with ${typeof ITEM_CONFIG !== 'undefined' ? ITEM_CONFIG.INVINCIBILITY_MS / 1000 : 5}s invincibility. A T-spin counts as +1 row. Applies immediately.
-        </div>
+        ${SETTING_TABS.map(t => `<div class="settings-page" data-page="${t.id}">${t.rows.map(rowHtml).join('')}
+          ${t.id === 'controls' ? '<div class="settings-btns"><button class="btn" id="stKeysBtn">Remap Keys</button><button class="btn" id="stRefBtn">Controls Guide</button></div>' : ''}
+        </div>`).join('')}
         <div class="settings-btns">
           <button class="btn" id="stResetBtn">Reset to Default</button>
           <button class="btn primary" id="stCloseBtn">Done</button>
         </div>
-      </div>`;
-    document.body.appendChild(overlay);
-    this.els.overlay = overlay;
+      </div>`);
 
-    ['master', 'music', 'sfx', 'ui'].forEach(bus => {
-      const slider = document.getElementById('st_' + bus);
-      slider.addEventListener('input', () => {
-        AudioManager.setVolume(bus, slider.value / 100);
-        document.getElementById('stVal_' + bus).textContent = slider.value + '%';
+    this._rows().forEach(row => {
+      const el = this.overlay.querySelector('#st_' + row.id);
+      el.addEventListener(row.check ? 'change' : 'input', () => {
+        const value = row.check ? el.checked : Number(el.value);
+        this._set(row, value);
+        if (!row.check) this._showValue(row, value);
       });
-      slider.addEventListener('change', () => AudioManager.buttonClick());
+      el.addEventListener('change', () => AudioManager.buttonClick());
     });
-
-    const lplSlider = document.getElementById('stLinesPerLevel');
-    lplSlider.addEventListener('input', () => {
-      document.getElementById('stVal_linesPerLevel').textContent = lplSlider.value;
-      MatchManager.setLinesPerLevel(Number(lplSlider.value));
-    });
-    lplSlider.addEventListener('change', () => AudioManager.buttonClick());
-
-    const itemChanceSlider = document.getElementById('stItemDropChance');
-    itemChanceSlider.addEventListener('input', () => {
-      const chance = Number(itemChanceSlider.value);
-      ItemsSystem.setAcquireChance(chance);
-      document.getElementById('stVal_itemDropChance').textContent = chance + '%';
-    });
-    itemChanceSlider.addEventListener('change', () => AudioManager.buttonClick());
-
-    const itemLinesSlider = document.getElementById('stItemLines');
-    itemLinesSlider.addEventListener('input', () => {
-      const lines = Number(itemLinesSlider.value);
-      ItemsSystem.setLinesToQualify(lines);
-      document.getElementById('stVal_itemLines').textContent = lines;
-    });
-    itemLinesSlider.addEventListener('change', () => AudioManager.buttonClick());
-
-    document.getElementById('stMuteToggle').addEventListener('change', (e) => {
-      AudioManager.setMuted(e.target.checked);
-    });
-    document.getElementById('stLowPerf').addEventListener('change', (e) => {
-      Effects.lowPerf = e.target.checked;
-      localStorage.setItem('tetrisai.lowPerf', e.target.checked ? '1' : '0');
-    });
-    document.getElementById('stResetBtn').addEventListener('click', () => {
+    this.overlay.querySelectorAll('.tab-btn').forEach(btn => btn.addEventListener('click', () => this.showTab(btn.dataset.tab)));
+    this.overlay.querySelector('#stCloseBtn').addEventListener('click', () => this.close());
+    this.overlay.querySelector('#stKeysBtn').addEventListener('click', () => KeysMenu.open());
+    this.overlay.querySelector('#stRefBtn').addEventListener('click', () => ControlsMenu.open());
+    this.overlay.querySelector('#stResetBtn').addEventListener('click', () => {
       AudioManager.resetToDefaults();
       MatchManager.setLinesPerLevel(10);
       ItemsSystem.setAcquireChance(100);
       ItemsSystem.setLinesToQualify(1);
-      this._syncControls();
+      Prefs.reset();
+      this._set(this._rows().find(r => r.id === 'lowPerf'), false);
+      syncMuteButton();
+      this.sync();
       AudioManager.buttonClick();
     });
-    document.getElementById('stCloseBtn').addEventListener('click', () => this.close());
-
-    overlay.querySelectorAll('button').forEach(b => b.addEventListener('mouseenter', () => AudioManager.buttonHover && AudioManager.ctx && AudioManager.buttonHover()));
   },
 
-  _sliderRow(bus, label) {
-    return `
-      <div class="settings-row">
-        <span class="settings-label">${label}</span>
-        <input type="range" min="0" max="100" value="80" id="st_${bus}" class="settings-slider">
-        <span class="settings-val" id="stVal_${bus}">80%</span>
-      </div>`;
+  _showValue(row, value) {
+    this.overlay.querySelector('#stVal_' + row.id).textContent = value + (row.unit || '');
   },
 
-  _syncControls() {
+  sync() {
     ItemsSystem.loadSettings();
-    ['master', 'music', 'sfx', 'ui'].forEach(bus => {
-      const v = Math.round((AudioManager.volumes[bus] ?? 0.8) * 100);
-      document.getElementById('st_' + bus).value = v;
-      document.getElementById('stVal_' + bus).textContent = v + '%';
+    this._rows().forEach(row => {
+      const el = this.overlay.querySelector('#st_' + row.id);
+      const value = this._get(row);
+      if (row.check) el.checked = !!value;
+      else { el.value = value; this._showValue(row, value); }
     });
-    document.getElementById('stMuteToggle').checked = !!AudioManager.muted;
-    document.getElementById('stLowPerf').checked = !!Effects.lowPerf;
-    const lpl = MatchManager.linesPerLevel ?? 10;
-    document.getElementById('stLinesPerLevel').value = lpl;
-    document.getElementById('stVal_linesPerLevel').textContent = lpl;
-    const itemChance = Math.round(ItemsSystem.ACQUIRE_CHANCE * 100);
-    document.getElementById('stItemDropChance').value = itemChance;
-    document.getElementById('stVal_itemDropChance').textContent = itemChance + '%';
-    document.getElementById('stItemLines').value = ItemsSystem.LINES_TO_QUALIFY;
-    document.getElementById('stVal_itemLines').textContent = ItemsSystem.LINES_TO_QUALIFY;
+    this.showTab(this.tab);
   },
 
-  open(returnTo) {
-    this.init();
-    this._syncControls();
-    this.returnTo = returnTo || null;
-    this.els.overlay.classList.remove('hidden');
-    FocusNav.push(this.els.overlay, () => this.close());
+  showTab(id) {
+    this.tab = id;
+    this.overlay.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('selected', b.dataset.tab === id));
+    this.overlay.querySelectorAll('.settings-page').forEach(p => p.classList.toggle('hidden', p.dataset.page !== id));
+    if (FocusNav.container === this.overlay) FocusNav.refresh(true);
+  }
+});
+
+/* ===================== KEY REMAPPING ===================== */
+const KeysMenu = Object.assign({}, MenuBase, {
+  _capture: null,
+
+  build() {
+    this.overlay = createOverlay('keysOverlay', `
+      <div class="logo" style="font-size:26px;">REMAP KEYS</div>
+      <div class="overlay-sub" id="keysMsg"></div>
+      <div class="keys-grid" id="keysGrid"></div>
+      <div class="settings-btns">
+        <button class="btn" id="keysResetBtn">Reset Keys</button>
+        <button class="btn primary" id="keysCloseBtn">Done</button>
+      </div>`);
+    this.overlay.querySelector('#keysCloseBtn').addEventListener('click', () => this.close());
+    this.overlay.querySelector('#keysResetBtn').addEventListener('click', () => { this.stopCapture(); resetKeyboardMaps(); this.sync(); });
+    this.overlay.querySelector('#keysGrid').addEventListener('click', e => {
+      const btn = e.target.closest('.key-btn');
+      if (btn) this.startCapture(btn.dataset.kb, btn.dataset.action);
+    });
+  },
+
+  sync(message) {
+    this.overlay.querySelector('#keysMsg').textContent = message ||
+      'Select an action, then press its new key. A key already in use is swapped. Esc cancels.';
+    this.overlay.querySelector('#keysGrid').innerHTML = Object.entries(KEYBOARD_MAPS).map(([kb, map]) => `
+      <div class="controls-card">
+        <div class="controls-card-title">${map.label}</div>
+        ${KEY_ACTIONS.map(a => `<div class="keys-row"><span>${KEY_ACTION_LABELS[a]}</span><button class="btn key-btn" data-kb="${kb}" data-action="${a}">${keyName(map[a])}</button></div>`).join('')}
+      </div>`).join('');
+    if (FocusNav.container === this.overlay) FocusNav.refresh(true);
+  },
+
+  startCapture(kb, action) {
+    this.stopCapture();
+    const btn = this.overlay.querySelector(`.key-btn[data-kb="${kb}"][data-action="${action}"]`);
+    btn.textContent = 'Press a key…';
+    // Capture phase so the key is not also treated as menu navigation.
+    this._capture = (e) => {
+      e.preventDefault(); e.stopImmediatePropagation();
+      this.stopCapture();
+      if (e.code === 'Escape') this.sync();
+      else if (bindKey(kb, action, e.code)) this.sync();
+      else this.sync(`${keyName(e.code)} is reserved for menus. Choose another key.`);
+    };
+    window.addEventListener('keydown', this._capture, true);
+  },
+
+  stopCapture() {
+    if (this._capture) window.removeEventListener('keydown', this._capture, true);
+    this._capture = null;
+  },
+
+  back() {
+    if (this._capture) { this.stopCapture(); this.sync(); }
+    else this.close();
   },
 
   close() {
-    this.els.overlay.classList.add('hidden');
-    FocusNav.pop();
-    if (typeof this.returnTo === 'function') this.returnTo();
-    this.returnTo = null;
+    this.stopCapture();
+    MenuBase.close.call(this);
   }
-};
+});
 
-const ControlsMenu = {
-  els: {},
-  returnTo: null,
+/* ===================== CONTROLS GUIDE ===================== */
+/** Short description lines of one keyboard layout, from the live bindings. */
+function keyboardLines(kb) {
+  const k = {};
+  KEY_ACTIONS.forEach(a => { k[a] = `<strong>${keyName(KEYBOARD_MAPS[kb][a])}</strong>`; });
+  return [
+    `${k.left} / ${k.right} move`,
+    `${k.soft} soft drop, ${k.hard} hard drop`,
+    `${k.ccw} / ${k.cw} rotate, ${k.r180} rotate 180`,
+    `${k.hold} hold piece, ${k.item} use item`
+  ];
+}
+const GAMEPAD_LINES = [
+  '<strong>D-pad / stick</strong> move',
+  '<strong>D-pad up / stick up</strong> hard drop, <strong>down</strong> soft drop',
+  '<strong>A / B</strong> rotate, <strong>stick click</strong> rotate 180',
+  '<strong>LB / RB / triggers</strong> hold, <strong>Y</strong> use item',
+  '<strong>Start</strong> pause'
+];
 
-  init() {
-    if (document.getElementById('controlsOverlay')) return;
-    const overlay = document.createElement('div');
-    overlay.className = 'overlay hidden';
-    overlay.id = 'controlsOverlay';
-    overlay.innerHTML = `
+const ControlsMenu = Object.assign({}, MenuBase, {
+  build() {
+    this.overlay = createOverlay('controlsOverlay', `
       <div class="logo" style="font-size:26px;">CONTROLS</div>
-      <div class="overlay-sub" style="max-width: 1160px;">
-        <img src="img/controller.png" style="max-width:100%;border-radius:6px;border:1px solid var(--line);box-shadow:0 0 0 1px var(--line),0 10px 30px rgba(0,0,0,0.55);">
-      </div>
-
-      <div class="controls-grid">
-        <div class="controls-card">
-          <div class="controls-card-title">Keyboard (WASD)</div>
-          <div>A / D — Move &nbsp; S — Soft Drop &nbsp; W — Hard Drop</div>
-          <div>Q / E — Rotate &nbsp; Left Shift — Hold &nbsp; Esc — Pause</div>
-          <div>C — Use Item <span style="opacity:0.6;">(Items mode only)</span></div>
-        </div>
-        <div class="controls-card">
-          <div class="controls-card-title">Keyboard (Arrows)</div>
-          <div>&larr; / &rarr; — Move &nbsp; &darr; — Soft Drop &nbsp; &uarr; — Hard Drop</div>
-          <div>, / . — Rotate &nbsp; Right Shift — Hold &nbsp; Esc — Pause</div>
-          <div>/ — Use Item <span style="opacity:0.6;">(Items mode only)</span></div>
-        </div>
-        <div class="controls-card">
-          <div class="controls-card-title">Gamepad</div>
-          <div>D-Pad / Stick — Move &nbsp; Face Buttons — Rotate</div>
-          <div>LB/LT/RB/RT — Hold &nbsp; D-Pad Up or Stick Up — Hard Drop &nbsp; Start — Pause</div>
-          <div>Y — Use Item <span style="opacity:0.6;">(Items mode only; during the 4-row pick, D-Pad Up/Down chooses, A or Hold confirms)</span></div>
-        </div>
-      </div>
-      <button class="btn primary" id="ctlCloseBtn">Done</button>`;
-    document.body.appendChild(overlay);
-    this.els.overlay = overlay;
-    document.getElementById('ctlCloseBtn').addEventListener('click', () => this.close());
+      <div class="overlay-sub" style="max-width:900px;"><img src="img/controller.png" alt="Controller button layout"></div>
+      <div class="controls-grid" id="ctlGrid"></div>
+      <button class="btn primary" id="ctlCloseBtn">Done</button>`);
+    this.overlay.querySelector('#ctlCloseBtn').addEventListener('click', () => this.close());
   },
-
-  open(returnTo) {
-    this.init();
-    this.returnTo = returnTo || null;
-    this.els.overlay.classList.remove('hidden');
-    FocusNav.push(this.els.overlay, () => this.close());
-  },
-
-  close() {
-    this.els.overlay.classList.add('hidden');
-    FocusNav.pop();
-    if (typeof this.returnTo === 'function') this.returnTo();
-    this.returnTo = null;
+  sync() {
+    const card = (title, lines) => `<div class="controls-card"><div class="controls-card-title">${title}</div>${lines.map(l => `<div>${l}</div>`).join('')}</div>`;
+    this.overlay.querySelector('#ctlGrid').innerHTML =
+      Object.keys(KEYBOARD_MAPS).map(kb => card(KEYBOARD_MAPS[kb].label, keyboardLines(kb))).join('') +
+      card('Gamepad', GAMEPAD_LINES);
   }
-};
+});
+
+/* ===================== RECORDS ===================== */
+const RecordsMenu = Object.assign({}, MenuBase, {
+  _confirmReset: false,
+
+  build() {
+    this.overlay = createOverlay('recordsOverlay', `
+      <div class="logo" style="font-size:26px;">RECORDS</div>
+      <div class="settings-panel records-panel" id="recordsBody"></div>
+      <div class="settings-btns">
+        <button class="btn" id="recResetBtn">Reset Records</button>
+        <button class="btn primary" id="recCloseBtn">Done</button>
+      </div>`);
+    this.overlay.querySelector('#recCloseBtn').addEventListener('click', () => this.close());
+    this.overlay.querySelector('#recResetBtn').addEventListener('click', e => {
+      if (!this._confirmReset) { this._confirmReset = true; e.target.textContent = 'Press again to erase'; return; }
+      Records.reset();
+      this.sync();
+    });
+  },
+
+  sync() {
+    this._confirmReset = false;
+    this.overlay.querySelector('#recResetBtn').textContent = 'Reset Records';
+    const r = Records.get();
+    const row = (label, value) => `<div class="records-row"><span>${label}</span><b>${value}</b></div>`;
+    const players = Object.keys(r.players).sort().map(key => {
+      const p = r.players[key];
+      return row(`Player ${key.slice(1)}`, `${p.wins} wins / ${p.matches} matches · best ${p.bestScore.toLocaleString()} · combo ${p.longestCombo}`);
+    }).join('');
+    this.overlay.querySelector('#recordsBody').innerHTML =
+      row('40-Line Sprint', r.sprintMs === null ? '—' : formatTime(r.sprintMs, true)) +
+      row('2-Minute Score Attack', r.ultraScore ? r.ultraScore.toLocaleString() : '—') +
+      row('Marathon', r.marathonScore ? r.marathonScore.toLocaleString() : '—') +
+      row('Longest Combo', r.longestCombo || '—') +
+      '<div class="controls-card-title" style="margin-top:8px;">Players</div>' +
+      (players || '<div class="records-row"><span>No matches yet.</span></div>');
+  }
+});

@@ -18,6 +18,7 @@
 const AudioManager = {
   ctx: null,
   muted: false,
+  sfxMuted: false, // true while the start-screen demo bots play
   buses: {}, // master, music, sfx, ui
   volumes: { master: 0.8, music: 0.5, sfx: 0.8, ui: 0.7 },
 
@@ -27,7 +28,7 @@ const AudioManager = {
   _voiceLastPlayed: {},
   _voiceMinGapMs: { move: 28, rotate: 40, softdrop: 40 },
 
-  _music: { track: null, timer: null, gain: null, tempo: 500 },
+  _music: { track: null, timer: null, gain: null },
 
   init() {
     if (this.ctx) return;
@@ -97,9 +98,9 @@ const AudioManager = {
   },
 
   /* =================== LOW-LEVEL TONE (SFX bus) =================== */
-  _tone(bus, freq, dur, type, vol, glideTo) {
-    if (!this.ctx) return;
-    const t0 = this.ctx.currentTime;
+  _tone(bus, freq, dur, type, vol, glideTo, at) {
+    if (!this.ctx || (this.sfxMuted && bus === this.buses.sfx)) return;
+    const t0 = at || this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = type;
@@ -172,15 +173,91 @@ const AudioManager = {
   itemReceived() { this._tone(this.buses.sfx, 180, 0.22, 'sawtooth', 0.28, 90); },
   itemBlocked() { this._tone(this.buses.ui, 880, 0.08, 'square', 0.3); this._tone(this.buses.ui, 1100, 0.1, 'square', 0.24); },
 
+  levelUp(big) {
+    this._tone(this.buses.ui, 660, 0.12, 'square', 0.3, 1100);
+    if (big) setTimeout(() => this._tone(this.buses.ui, 880, 0.2, 'sawtooth', 0.32, 1500), 100);
+  },
+
   /* =================== PROCEDURAL MUSIC =================== */
-  // Each track is a short chord/arp progression played on a loop with a
-  // gentle fade so switching tracks never pops.
+  // Each track: a chord progression (one chord per bar, MIDI root + minor/major),
+  // a melody of eighth notes (MIDI numbers, 0 = rest) and a drum switch.
+  // Notes are scheduled ahead on the audio clock, so the beat stays steady.
   _tracks: {
-    menu: { tempo: 620, notes: [330, 392, 440, 392, 330, 294, 330, 392], wave: 'triangle', vol: 0.11 },
-    gameplay: { tempo: 260, notes: [220, 262, 294, 262, 220, 196, 220, 262, 294, 330, 294, 262], wave: 'square', vol: 0.09 },
-    danger: { tempo: 150, notes: [196, 220, 196, 175, 196, 220, 233, 220], wave: 'sawtooth', vol: 0.1 },
-    victory: { tempo: 220, notes: [523, 659, 784, 659, 523, 659, 784, 988], wave: 'triangle', vol: 0.13 },
-    gameover: { tempo: 400, notes: [220, 196, 175, 165], wave: 'sawtooth', vol: 0.1 }
+    menu: {
+      bpm: 88, wave: 'triangle', vol: 0.10, drums: false, loop: true,
+      chords: [[45, 'm'], [41, 'M'], [48, 'M'], [43, 'M']],
+      melody: [
+        69, 0, 72, 0, 76, 0, 74, 72, 69, 0, 72, 0, 77, 0, 76, 0,
+        72, 0, 76, 0, 79, 0, 76, 74, 71, 0, 74, 0, 79, 0, 74, 0
+      ]
+    },
+    gameplay: {
+      bpm: 132, wave: 'square', vol: 0.055, drums: true, loop: true,
+      chords: [[45, 'm'], [45, 'm'], [41, 'M'], [43, 'M'], [45, 'm'], [38, 'm'], [40, 'M'], [45, 'm']],
+      melody: [
+        69, 72, 76, 72, 81, 0, 76, 72, 69, 72, 76, 79, 76, 0, 74, 72,
+        69, 0, 72, 77, 76, 74, 72, 0, 71, 74, 79, 74, 83, 0, 79, 74,
+        81, 0, 79, 76, 72, 76, 69, 0, 74, 77, 81, 77, 74, 0, 72, 74,
+        76, 0, 80, 83, 80, 76, 71, 0, 69, 72, 76, 81, 69, 0, 0, 0
+      ]
+    },
+    danger: {
+      bpm: 168, wave: 'sawtooth', vol: 0.05, drums: true, loop: true,
+      chords: [[40, 'm'], [41, 'M'], [40, 'm'], [39, 'M']],
+      melody: [
+        76, 0, 76, 79, 76, 0, 75, 76, 77, 0, 77, 81, 77, 0, 76, 77,
+        76, 0, 76, 83, 79, 0, 76, 79, 75, 0, 79, 82, 79, 75, 78, 75
+      ]
+    },
+    victory: {
+      bpm: 138, wave: 'triangle', vol: 0.12, drums: true, loop: true,
+      chords: [[48, 'M'], [41, 'M'], [43, 'M'], [48, 'M']],
+      melody: [
+        72, 76, 79, 84, 0, 79, 84, 0, 77, 81, 84, 89, 0, 84, 81, 0,
+        79, 83, 86, 91, 0, 86, 83, 0, 84, 0, 79, 76, 72, 0, 0, 0
+      ]
+    },
+    gameover: {
+      bpm: 76, wave: 'triangle', vol: 0.11, drums: false, loop: false,
+      chords: [[45, 'm'], [40, 'M']],
+      melody: [76, 0, 72, 0, 69, 0, 65, 0, 64, 0, 68, 0, 64, 0, 0, 0]
+    }
+  },
+
+  _freq(midi) { return 440 * Math.pow(2, (midi - 69) / 12); },
+
+  _noise(bus, at, dur, vol, highpass) {
+    if (!this._noiseBuffer) {
+      this._noiseBuffer = this.ctx.createBuffer(1, this.ctx.sampleRate / 4, this.ctx.sampleRate);
+      const data = this._noiseBuffer.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    }
+    const src = this.ctx.createBufferSource();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    src.buffer = this._noiseBuffer;
+    filter.type = 'highpass'; filter.frequency.value = highpass;
+    gain.gain.setValueAtTime(vol, at);
+    gain.gain.exponentialRampToValueAtTime(0.001, at + dur);
+    src.connect(filter); filter.connect(gain); gain.connect(bus);
+    src.start(at); src.stop(at + dur);
+  },
+
+  // Schedules eighth note number `i` of a track at audio time `at`.
+  _scheduleStep(cfg, bus, i, at, eighth) {
+    const [root, quality] = cfg.chords[Math.floor(i / 8) % cfg.chords.length];
+    const beat = i % 8;
+    const note = cfg.melody[i % cfg.melody.length];
+    if (note) this._tone(bus, this._freq(note), eighth * 0.9, cfg.wave, cfg.vol, 0, at);
+    // Bass: root on the downbeats, fifth between them.
+    if (beat % 2 === 0) this._tone(bus, this._freq(root + (beat % 4 === 2 ? 7 : 0)), eighth * 1.8, 'triangle', 0.11, 0, at);
+    // Soft chord pad once per bar.
+    if (beat === 0) [0, quality === 'm' ? 3 : 4, 7].forEach(step =>
+      this._tone(bus, this._freq(root + 12 + step), eighth * 7, 'sine', 0.035, 0, at));
+    if (!cfg.drums) return;
+    if (beat === 0 || beat === 4) this._tone(bus, 130, 0.1, 'sine', 0.22, 45, at);
+    if (beat === 2 || beat === 6) this._noise(bus, at, 0.09, 0.07, 1500);
+    this._noise(bus, at, 0.03, 0.025, 7000);
   },
 
   playMusic(trackName) {
@@ -192,35 +269,39 @@ const AudioManager = {
     this._music.track = trackName;
 
     const trackGain = this.ctx.createGain();
-    trackGain.gain.value = 0;
+    trackGain.gain.setValueAtTime(0, this.ctx.currentTime);
+    trackGain.gain.linearRampToValueAtTime(1, this.ctx.currentTime + 0.4);
     trackGain.connect(this.buses.music);
-    trackGain.gain.linearRampToValueAtTime(1, this.ctx.currentTime + 0.6);
     this._music.gain = trackGain;
 
+    const eighth = 30 / cfg.bpm;
     let i = 0;
-    const step = () => {
+    let next = this.ctx.currentTime + 0.05;
+    const schedule = () => {
       if (this._music.track !== trackName) return;
-      const freq = cfg.notes[i % cfg.notes.length];
-      this._tone(trackGain, freq, cfg.tempo / 1000 * 0.9, cfg.wave, cfg.vol);
-      if (i % 4 === 0) this._tone(trackGain, freq / 2, cfg.tempo / 1000 * 1.6, 'sine', cfg.vol * 0.6);
-      i++;
-      this._music.timer = setTimeout(step, cfg.tempo);
+      if (next < this.ctx.currentTime) next = this.ctx.currentTime + 0.05; // after a stall, don't burst
+      while (next < this.ctx.currentTime + 0.25) {
+        if (!cfg.loop && i >= cfg.melody.length) return;
+        this._scheduleStep(cfg, trackGain, i++, next, eighth);
+        next += eighth;
+      }
+      this._music.timer = setTimeout(schedule, 60);
     };
-    step();
+    schedule();
   },
 
   stopMusic(immediate) {
     if (this._music.timer) clearTimeout(this._music.timer);
     this._music.timer = null;
-    const prevTrack = this._music.track;
     this._music.track = null;
-    if (this._music.gain && this.ctx) {
-      if (immediate) {
-        this._music.gain.gain.cancelScheduledValues(this.ctx.currentTime);
-        this._music.gain.gain.setValueAtTime(0, this.ctx.currentTime);
-      } else {
-        this._music.gain.gain.linearRampToValueAtTime(0, this.ctx.currentTime + 0.5);
-      }
-    }
+    const gain = this._music.gain;
+    this._music.gain = null;
+    if (!gain || !this.ctx) return;
+    gain.gain.cancelScheduledValues(this.ctx.currentTime);
+    gain.gain.setTargetAtTime(0, this.ctx.currentTime, immediate ? 0.02 : 0.15);
+    setTimeout(() => gain.disconnect(), 1000);
   }
 };
+
+// Other modules check `window.AudioManager`; a top-level const is not a window property.
+window.AudioManager = AudioManager;

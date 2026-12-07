@@ -9,12 +9,17 @@
  *
  *   Player.reset()          -> ItemsSystem.resetPlayerState(id)
  *   Player.lockPiece()      -> ItemsSystem.onLineClear(player, info)
- *   Player.receiveGarbage() -> ItemsSystem.consumeShieldIfActive(player)
+ *   Player.receiveGarbage() -> ItemsSystem.interceptGarbage(...)  [Shield / Reflect]
  *   Player.hardDrop()       -> ItemsSystem.interceptPickerVertical(player, -1)
  *   Gamepad D-Pad Down      -> ItemsSystem.interceptPickerVertical(player, +1)
  *   Player.tryRotate()      -> ItemsSystem.interceptRotate(player) [picker input lock]
  *   Player.hold()           -> ItemsSystem.interceptHold(player)        [picker confirm]
- *   updatePlayerPhysics()   -> ItemsSystem.isPickerOpen / isInvincible  [freeze + garbage delay]
+ *   updatePlayerPhysics()   -> ItemsSystem.isPickerOpen          [freeze]
+ *   Player.applyGarbage()   -> ItemsSystem.isInvincible          [garbage held]
+ *   Player.tryRotate()      -> ItemsSystem.isRotationLocked
+ *   input.js                -> ItemsSystem.isReversed
+ *   render.js / AI          -> ItemsSystem.isBlackedOut
+ *   MatchManager pause      -> ItemsSystem.onPause / onResume
  *   updatePlayerPhysics()   -> ItemsSystem.gravityMultiplier(player)
  *   MatchManager.loop()     -> ItemsSystem.update(dt, players)
  *   MatchManager.setupPlayers() -> ItemsSystem.init(players, enabled)
@@ -60,8 +65,10 @@
  *   is then ignored).
  *
  * FAIRNESS: every player — human, bot, keyboard, gamepad — rolls on the
- * same tables. One held item max. Offensive items auto-target the match
- * leader (most lines). Shield blocks the next attack. Invincibility
+ * same tables. One held item max. Offensive items auto-target the leading
+ * opponent (most lines). Shield blocks the next attack; Reflect sends it
+ * back. Items marked versusOnly never drop without opponents. Timers run
+ * on GameClock, so they freeze while paused. Invincibility
  * blocks offensive items while it lasts (not consumed). Incoming GARBAGE is
  * not cancelled — it queues and lands when invincibility ends, so it's a
  * timing tool, not a free dodge. Offensive items are telegraphed
@@ -123,6 +130,7 @@ const ITEM_CONFIG = {
    tier    1|2|3   which clear size first unlocks it
    weight  number  odds *inside its tier* (default 1)
    kind    'self' | 'offense'   (offense auto-targets the leader)
+   versusOnly  true = useless without opponents, so never offered solo
    Any extra field (amount, duration...) is read by that item's handler.
    ==================================================================== */
 const ITEM_DEFS = {
@@ -139,11 +147,19 @@ const ITEM_DEFS = {
     id: 'ROW_ERASE', label: 'Row Erase', icon: '🧽', kind: 'self', color: '120,220,170',
     tier: 1, weight: 0.5, rows: 1, desc: 'Removes the bottom row of your own board.'
   },
+  CLEANSE: {
+    id: 'CLEANSE', label: 'Cleanse', icon: '🧼', kind: 'self', color: '150,235,255', versusOnly: true,
+    tier: 1, weight: 1, desc: 'Removes all garbage waiting to hit you.'
+  },
+  BLACKOUT: {
+    id: 'BLACKOUT', label: 'Blackout', icon: '🙈', kind: 'offense', color: '150,140,175',
+    tier: 1, weight: 1, duration: 7000, desc: "Hides the leader's Next and Hold boxes for 7s."
+  },
 
   /* ---------------- TIER 2 (unlocked by 2 rows) ---------------- */
   SHIELD: {
     id: 'SHIELD', label: 'Shield', icon: '🛡️', kind: 'self', color: '107,214,255',
-    tier: 2, weight: 1, desc: 'Blocks the next attack aimed at you.'
+    tier: 2, weight: 1, versusOnly: true, desc: 'Blocks the next attack aimed at you.'
   },
   GARBAGE_PLUS: {
     id: 'GARBAGE_PLUS', label: 'Garbage+', icon: '💥', kind: 'offense', color: '255,84,112',
@@ -152,6 +168,18 @@ const ITEM_DEFS = {
   CLEAR_COLUMN: {
     id: 'CLEAR_COLUMN', label: 'Clear Column', icon: '🧹', kind: 'offense', color: '95,255,143',
     tier: 2, weight: 1, desc: "Wipes the leader's single tallest column."
+  },
+  I_RAIN: {
+    id: 'I_RAIN', label: 'I-Rain', icon: '🎁', kind: 'self', color: '62,230,217',
+    tier: 2, weight: 0.6, count: 3, desc: 'Your next 3 pieces are I pieces.'
+  },
+  REVERSE: {
+    id: 'REVERSE', label: 'Reverse', icon: '🔀', kind: 'offense', color: '255,120,210',
+    tier: 2, weight: 0.8, duration: 5000, desc: "Swaps the leader's left and right for 5s."
+  },
+  ROTATE_LOCK: {
+    id: 'ROTATE_LOCK', label: 'Rotate Lock', icon: '🔒', kind: 'offense', color: '230,200,90',
+    tier: 2, weight: 0.8, duration: 3000, desc: 'The leader cannot rotate for 3s.'
   },
   HEAVY: {
     id: 'HEAVY', label: 'Heavy Piece', icon: '⚓', kind: 'offense', color: '255,157,61',
@@ -162,6 +190,10 @@ const ITEM_DEFS = {
   BLAST: {
     id: 'BLAST', label: 'Blast', icon: '🧨', kind: 'offense', color: '255,120,40',
     tier: 3, weight: 1, desc: "Blows up the leader's inner blocks (3-block radius), leaves junk + 1 garbage."
+  },
+  REFLECT: {
+    id: 'REFLECT', label: 'Reflect', icon: '🪞', kind: 'self', color: '190,230,255', versusOnly: true,
+    tier: 3, weight: 1, desc: 'Sends the next attack back to the attacker.'
   },
   GARBAGE_MEGA: {
     id: 'GARBAGE_MEGA', label: 'Garbage++', icon: '☄️', kind: 'offense', color: '255,60,90',
@@ -176,7 +208,9 @@ const ITEM_DEFS = {
 /** Helpers derived from the catalog — never edit by hand. */
 const ItemCatalog = {
   ids() { return Object.keys(ITEM_DEFS); },
-  inTier(t) { return this.ids().filter(id => ITEM_DEFS[id].tier === t); },
+  // solo = no opponents: leave out attacks and defences that could never matter.
+  usable(id, solo) { return !solo || (ITEM_DEFS[id].kind === 'self' && !ITEM_DEFS[id].versusOnly); },
+  inTier(t, solo) { return this.ids().filter(id => ITEM_DEFS[id].tier === t && this.usable(id, solo)); },
   tiers() { return [...new Set(this.ids().map(id => ITEM_DEFS[id].tier))].sort(); }
 };
 
@@ -184,7 +218,7 @@ const ItemCatalog = {
    POWER-UP EFFECTS
    --------------------------------------------------------------------
    One handler per item id. Signature: (ctx) where
-     ctx = { sys, source, target, st, def }
+     ctx = { sys, source, target, st, def, reflected }
    `target` is the leader for offense items and the user for self items;
    `st` is the target's ItemsSystem state. Add a handler here when you
    add a new ITEM_DEFS entry that needs custom behaviour.
@@ -195,14 +229,33 @@ const ITEM_EFFECTS = {
     sys._pulseFrame(target.id, def.color, 'item-shield-glow');
   },
   SLOWMO({ sys, target, st, def }) {
-    st.slowUntil = performance.now() + def.duration; st.slowMult = def.gravityMult;
+    st.slowUntil = GameClock.now() + def.duration; st.slowMult = def.gravityMult;
     sys._pulseFrame(target.id, def.color, 'item-selfuse-flash');
   },
   ROW_ERASE(ctx) { ctx.sys._eraseBottomRows(ctx.target, ctx.def.rows || 1, ctx.def); },
   MEGA_ERASE(ctx) { ctx.sys._eraseBottomRows(ctx.target, ctx.def.rows || 2, ctx.def); },
 
-  GARBAGE_PLUS({ target, def }) { target.receiveGarbage(def.amount); },
-  GARBAGE_MEGA({ target, def }) { target.receiveGarbage(def.amount); },
+  CLEANSE({ sys, target, def }) {
+    target.garbageQueue = [];
+    sys._pulseFrame(target.id, def.color, 'item-selfuse-flash');
+  },
+  I_RAIN({ sys, target, def }) {
+    target.bag.queue.unshift(...new Array(def.count).fill('I'));
+    sys._pulseFrame(target.id, def.color, 'item-selfuse-flash');
+  },
+  REFLECT({ sys, target, st, def }) {
+    st.reflect = true;
+    sys._pulseFrame(target.id, def.color, 'item-shield-glow');
+  },
+  BLACKOUT({ st, def }) { st.blackoutUntil = GameClock.now() + def.duration; },
+  REVERSE({ target, st, def }) {
+    st.reverseUntil = GameClock.now() + def.duration;
+    target.shift = { dir: 0, t: 0, charged: false };
+  },
+  ROTATE_LOCK({ st, def }) { st.rotLockUntil = GameClock.now() + def.duration; },
+
+  GARBAGE_PLUS({ source, target, def, reflected }) { target.receiveGarbage(def.amount, source.id, reflected); },
+  GARBAGE_MEGA({ source, target, def, reflected }) { target.receiveGarbage(def.amount, source.id, reflected); },
   CLEAR_COLUMN({ sys, target }) {
     const col = sys._tallestColumn(target);
     if (col === -1) return;
@@ -210,14 +263,14 @@ const ITEM_EFFECTS = {
     target.updateGhost();
   },
   FOG({ sys, target, st, def }) {
-    st.fogUntil = performance.now() + def.duration;
+    st.fogUntil = GameClock.now() + def.duration;
     if (typeof vibrationManager !== 'undefined') vibrationManager.rumbleFog(target.id, def.duration);
     sys._showFog(target.id, true);
   },
   HEAVY({ target, st, def }) {
-    st.heavyUntil = performance.now() + def.duration; st.heavyMult = def.gravityMult;
+    st.heavyUntil = GameClock.now() + def.duration; st.heavyMult = def.gravityMult;
   },
-  BLAST({ sys, target, def }) { sys._blast(target, def); }
+  BLAST({ sys, source, target, def, reflected }) { sys._blast(target, def, source, reflected); }
 };
 
 const ItemsSystem = {
@@ -228,13 +281,11 @@ const ItemsSystem = {
   state: {}, // playerId -> see resetPlayerState()
   _pending: [], // telegraphed offensive items waiting to land: { source, target, def, t, el }
   _fogRenderers: {},
-  _styleInjected: false,
 
   /* =================== LIFECYCLE =================== */
   init(players, enabled) {
     this.loadSettings();
     this.enabled = !!enabled;
-    this._injectStyle();
     players.forEach(p => {
       this.resetPlayerState(p.id);
       const box = document.getElementById('itemBox' + p.id);
@@ -260,10 +311,11 @@ const ItemsSystem = {
 
   resetPlayerState(playerId) {
     this.state[playerId] = {
-      held: null, shield: false,
+      held: null, shield: false, reflect: false,
       invincibleUntil: 0,
       picker: null,            // { stage, options, index, targets, tIndex, startedAt, endsAt } while the 4-row picker is open
       slowUntil: 0, heavyUntil: 0, fogUntil: 0, slowMult: 1, heavyMult: 1,
+      blackoutUntil: 0, reverseUntil: 0, rotLockUntil: 0,
       _fogShown: false, _botTimer: 0
     };
   },
@@ -292,7 +344,7 @@ const ItemsSystem = {
 
   /* =================== PROBABILITY ENGINE =================== */
   /** Normalised tier distribution for a clear size: [{tier, p}] with p summing to 1. Empty tiers are dropped. */
-  _tierDistribution(rows) {
+  _tierDistribution(rows, solo) {
     const tables = ITEM_CONFIG.DROP_TABLES;
     // Use the exact table, else the largest defined table not above `rows`.
     let key = rows;
@@ -303,7 +355,7 @@ const ItemsSystem = {
     if (key === null) return [];
     const entries = Object.entries(tables[key])
       .map(([tier, w]) => ({ tier: Number(tier), w: Math.max(0, Number(w) || 0) }))
-      .filter(e => e.w > 0 && ItemCatalog.inTier(e.tier).length > 0);
+      .filter(e => e.w > 0 && ItemCatalog.inTier(e.tier, solo).length > 0);
     const total = entries.reduce((a, e) => a + e.w, 0);
     return total > 0 ? entries.map(e => ({ tier: e.tier, p: e.w / total })) : [];
   },
@@ -317,10 +369,10 @@ const ItemsSystem = {
   },
 
   /** Roll a power-up id for a 1-3 row clear. Step 1: pick tier. Step 2: pick item in that tier. */
-  rollItem(rows) {
-    const tier = this._weightedPick(this._tierDistribution(rows), t => t.p);
+  rollItem(rows, solo) {
+    const tier = this._weightedPick(this._tierDistribution(rows, solo), t => t.p);
     if (!tier) return null;
-    const id = this._weightedPick(ItemCatalog.inTier(tier.tier), id => ITEM_DEFS[id].weight ?? 1);
+    const id = this._weightedPick(ItemCatalog.inTier(tier.tier, solo), id => ITEM_DEFS[id].weight ?? 1);
     return id;
   },
 
@@ -353,7 +405,7 @@ const ItemsSystem = {
     if (st.held) { this._flashWasted(player.id); return; } // no stockpiling
     const base = ITEM_CONFIG.ACQUIRE_CHANCE_BY_ROWS[rows] ?? 1;
     if (Math.random() >= Math.min(1, base * this.ACQUIRE_CHANCE)) return;
-    const itemId = this.rollItem(rows);
+    const itemId = this.rollItem(rows, this._isSolo(player));
     if (itemId) this.grantItem(player, itemId);
   },
 
@@ -369,11 +421,11 @@ const ItemsSystem = {
   /* =================== INVINCIBILITY + PICKER (4-row clear) =================== */
   _startInvincibility(player) {
     const st = this.state[player.id];
-    const now = performance.now();
+    const now = GameClock.now();
     st.invincibleUntil = now + ITEM_CONFIG.INVINCIBILITY_MS;
     const pickerDeadline = now + ITEM_CONFIG.PICKER_MS;
     st.picker = {
-      stage: 'item', options: this._buildPickerOptions(), index: 0,
+      stage: 'item', options: this._buildPickerOptions(this._isSolo(player)), index: 0,
       chosen: null, targets: [], tIndex: 0,
       startedAt: now, endsAt: pickerDeadline, deadline: pickerDeadline
     };
@@ -390,7 +442,7 @@ const ItemsSystem = {
 
   isInvincible(player) {
     const st = this.state[player.id];
-    return !!st && st.invincibleUntil > performance.now();
+    return !!st && st.invincibleUntil > GameClock.now();
   },
 
   /** True while the 4-row picker is open — game.js freezes that player's gravity/lock timer. */
@@ -400,10 +452,10 @@ const ItemsSystem = {
   },
 
   /** Picker choices: the guaranteed ids first, then random picks (by weight) from PICKER_POOL_TIERS. Sorted by tier. */
-  _buildPickerOptions() {
-    const out = ITEM_CONFIG.PICKER_GUARANTEED.filter(id => ITEM_DEFS[id]).slice(0, ITEM_CONFIG.PICKER_OPTIONS);
+  _buildPickerOptions(solo) {
+    const out = ITEM_CONFIG.PICKER_GUARANTEED.filter(id => ITEM_DEFS[id] && ItemCatalog.usable(id, solo)).slice(0, ITEM_CONFIG.PICKER_OPTIONS);
     const pool = ItemCatalog.ids().filter(id =>
-      ITEM_CONFIG.PICKER_POOL_TIERS.includes(ITEM_DEFS[id].tier) && !out.includes(id));
+      ITEM_CONFIG.PICKER_POOL_TIERS.includes(ITEM_DEFS[id].tier) && !out.includes(id) && ItemCatalog.usable(id, solo));
     while (out.length < ITEM_CONFIG.PICKER_OPTIONS && pool.length) {
       const pick = this._weightedPick(pool, id => ITEM_DEFS[id].weight ?? 1);
       if (!pick) break;
@@ -414,11 +466,14 @@ const ItemsSystem = {
     return out.sort((a, b) => ITEM_DEFS[a].tier - ITEM_DEFS[b].tier);
   },
 
-  /** Living opponents, leader first (most lines, then score). */
+  _isSolo(player) {
+    return !MatchManager.players.some(p => p.team !== player.team);
+  },
+
+  /** Living opponents (never team mates), leader first (most lines, then score). */
   _rankedOpponents(player) {
-    if (typeof MatchManager === 'undefined') return [];
     return MatchManager.players
-      .filter(p => p.alive && p.id !== player.id)
+      .filter(p => p.alive && p.team !== player.team)
       .sort((a, b) => (b.lines - a.lines) || (b.score - a.score));
   },
 
@@ -461,7 +516,7 @@ const ItemsSystem = {
       if (def.kind === 'offense') {
         const targets = this._rankedOpponents(player);
         if (targets.length > 1) {
-          const now = performance.now();
+          const now = GameClock.now();
           const deadline = pk.deadline ?? (pk.startedAt + ITEM_CONFIG.PICKER_MS);
           Object.assign(pk, { stage: 'target', chosen: def.id, targets, tIndex: 0, startedAt: now, endsAt: Math.min(deadline, now + ITEM_CONFIG.PICKER_TARGET_MS) });
           this._renderPicker(player.id);
@@ -522,20 +577,16 @@ const ItemsSystem = {
     this._updateBadges(player.id);
   },
 
-  _runEffect(def, source, target) {
+  _runEffect(def, source, target, reflected) {
     const fn = ITEM_EFFECTS[def.id];
     if (!fn) { console.warn('[items] no ITEM_EFFECTS handler for', def.id); return; }
-    fn({ sys: this, source, target, st: this.state[target.id], def });
+    fn({ sys: this, source, target, st: this.state[target.id], def, reflected });
     this._updateBadges(target.id);
   },
 
   /** Auto-target: the living opponent with the most lines (ties -> higher score). */
   _pickLeaderTarget(player) {
-    if (typeof MatchManager === 'undefined') return null;
-    const opponents = MatchManager.players.filter(p => p.alive && p.id !== player.id);
-    if (opponents.length === 0) return null;
-    return opponents.reduce((best, p) =>
-      (p.lines > best.lines || (p.lines === best.lines && p.score > best.score)) ? p : best);
+    return this._rankedOpponents(player)[0] || null;
   },
 
   /**
@@ -546,7 +597,7 @@ const ItemsSystem = {
    */
   applyOffense(source, target, def) {
     if (!target) return;
-    const el = this._showIncoming(target.id, def);
+    const el = this._showIncoming(target.id, def, source.id);
     this._pending.push({ source, target, def, t: ITEM_CONFIG.TELEGRAPH_MS, el });
     this._animateFire(source.id, target.id, def, false, true);
     if (typeof AudioManager !== 'undefined') AudioManager.garbageWarn();
@@ -561,6 +612,18 @@ const ItemsSystem = {
     const tgtState = this.state[target.id];
     // Invincibility: blocked, NOT consumed.
     if (this.isInvincible(target)) { this._blocked(target.id); return; }
+    // Reflect: consumed, and the effect lands on the attacker instead.
+    if (tgtState && tgtState.reflect) {
+      tgtState.reflect = false;
+      this._updateBadges(target.id);
+      this._blocked(target.id);
+      if (source.alive && !this.isInvincible(source)) {
+        this._runEffect(def, target, source, true);
+        this._flashImpact(source.id, def);
+        Effects.showDramaBanner(`P${target.id} REFLECTS ${def.label.toUpperCase()}`, { color: def.color, duration: 1100 });
+      }
+      return;
+    }
     // Shield: blocked, consumed.
     if (tgtState && tgtState.shield) {
       tgtState.shield = false;
@@ -584,10 +647,19 @@ const ItemsSystem = {
   },
 
   /** Called from Player.receiveGarbage() — true means the garbage was absorbed. */
-  consumeShieldIfActive(player) {
+  interceptGarbage(player, amount, fromId, reflected) {
     const st = this.state[player.id];
-    if (!st) return false;
-    if (this.isInvincible(player)) return false; // not absorbed: garbage queues and lands when invincibility ends (see updatePlayerPhysics)
+    if (!this.enabled || !st) return false;
+    if (this.isInvincible(player)) return false; // queues, and lands when invincibility ends
+    const attacker = MatchManager.players.find(p => p.id === fromId);
+    // A reflected attack can't be reflected again.
+    if (st.reflect && attacker && attacker.alive && !reflected) {
+      st.reflect = false;
+      this._updateBadges(player.id);
+      this._blocked(player.id);
+      if (attacker.receiveGarbage(amount, player.id, true)) announceIncomingGarbage(player, attacker, amount);
+      return true;
+    }
     if (st.shield) {
       st.shield = false;
       this._updateBadges(player.id);
@@ -600,11 +672,29 @@ const ItemsSystem = {
   gravityMultiplier(player) {
     const st = this.state[player.id];
     if (!st) return 1;
-    const now = performance.now();
+    const now = GameClock.now();
     let m = 1;
     if (st.slowUntil > now) m *= st.slowMult;
     if (st.heavyUntil > now) m *= st.heavyMult;
     return m;
+  },
+
+  _active(player, key) {
+    const st = this.state[player.id];
+    return !!(this.enabled && st && st[key] > GameClock.now());
+  },
+  isBlackedOut(player) { return this._active(player, 'blackoutUntil'); },
+  isReversed(player) { return this._active(player, 'reverseUntil'); },
+  isRotationLocked(player) { return this._active(player, 'rotLockUntil'); },
+
+  // Effect timers freeze by themselves (GameClock); only the long fog rumble needs help.
+  onPause(players) {
+    players.forEach(p => { if (this._active(p, 'fogUntil')) vibrationManager.stopFog(p.id); });
+  },
+  onResume(players) {
+    players.forEach(p => {
+      if (this._active(p, 'fogUntil')) vibrationManager.rumbleFog(p.id, this.state[p.id].fogUntil - GameClock.now());
+    });
   },
 
   /* =================== BOARD EFFECT HELPERS =================== */
@@ -646,7 +736,7 @@ const ItemsSystem = {
     return best;
   },
 
-  _blast(target, def) {
+  _blast(target, def, source, reflected) {
     const R = ITEM_CONFIG.BLAST_RADIUS;
     const center = this._blastCenter(target);
     if (center) {
@@ -679,13 +769,13 @@ const ItemsSystem = {
       this._animateBlast(target.id, center, def);
     }
     // Guaranteed sting even on a flat/empty board.
-    if (ITEM_CONFIG.BLAST_BONUS_GARBAGE > 0) target.receiveGarbage(ITEM_CONFIG.BLAST_BONUS_GARBAGE);
+    if (ITEM_CONFIG.BLAST_BONUS_GARBAGE > 0) target.receiveGarbage(ITEM_CONFIG.BLAST_BONUS_GARBAGE, source && source.id, reflected);
   },
 
   /* =================== PER-FRAME TICK =================== */
   update(dt, players) {
     if (!this.enabled) return;
-    const now = performance.now();
+    const now = GameClock.now();
 
     // Telegraphed attacks: count down (pause-safe, update() only runs while playing) and land.
     for (let i = this._pending.length - 1; i >= 0; i--) {
@@ -699,7 +789,7 @@ const ItemsSystem = {
       if (!st) return;
 
       if (st._fogShown && st.fogUntil <= now) this._showFog(p.id, false);
-      if (st._fogShown) this._renderFogWebGL(p.id, now);
+      if (st._fogShown && Prefs.get('fogWaves')) this._renderFogWebGL(p.id, now);
 
       // Picker lifecycle
       const pk = st.picker;
@@ -741,8 +831,8 @@ const ItemsSystem = {
     for (let r = HIDDEN; r < TOTAL_ROWS; r++) if (p.grid[r].some(c => c)) { top = r; break; }
     const stackHeight = TOTAL_ROWS - top;
     const prefer = stackHeight >= 12
-      ? ['MEGA_ERASE', 'SHIELD', 'ROW_ERASE']
-      : ['BLAST', 'GARBAGE_MEGA', 'GARBAGE_PLUS', 'CLEAR_COLUMN'];
+      ? ['MEGA_ERASE', 'REFLECT', 'SHIELD', 'CLEANSE', 'ROW_ERASE']
+      : ['BLAST', 'GARBAGE_MEGA', 'GARBAGE_PLUS', 'CLEAR_COLUMN', 'ROTATE_LOCK', 'REVERSE', 'I_RAIN'];
     return prefer.find(id => options.includes(id)) || options[0];
   },
 
@@ -754,6 +844,7 @@ const ItemsSystem = {
     const st = this.state[playerId];
     const def = st && st.held ? ITEM_DEFS[st.held] : null;
     icon.textContent = def ? def.icon : '';
+    setText('itemName' + playerId, def ? def.label : '');
     slot.title = def ? `${def.label} (Tier ${def.tier}) — ${def.desc}` : '';
     slot.style.setProperty('--item-color', def ? def.color : '255,255,255');
     slot.classList.toggle('filled', !!def);
@@ -772,13 +863,17 @@ const ItemsSystem = {
     if (!el) return;
     const st = this.state[playerId];
     if (!st) { el.innerHTML = ''; return; }
-    const now = performance.now();
+    const now = GameClock.now();
     const color = (id, fallback) => (ITEM_DEFS[id] && ITEM_DEFS[id].color) || fallback;
     const secs = (t) => Math.ceil((t - now) / 1000);
     const badge = (c, txt) => `<span class="item-badge" style="--c:${c}">${txt}</span>`;
     const parts = [];
     if (st.invincibleUntil > now) parts.push(badge('255,210,95', `⭐ ${secs(st.invincibleUntil)}s`));
     if (st.shield) parts.push(badge(color('SHIELD', '107,214,255'), '🛡️'));
+    if (st.reflect) parts.push(badge(color('REFLECT', '190,230,255'), '🪞'));
+    [['BLACKOUT', 'blackoutUntil'], ['REVERSE', 'reverseUntil'], ['ROTATE_LOCK', 'rotLockUntil']].forEach(([id, key]) => {
+      if (st[key] > now) parts.push(badge(ITEM_DEFS[id].color, `${ITEM_DEFS[id].icon} ${secs(st[key])}s`));
+    });
     if (st.slowUntil > now) parts.push(badge(color('SLOWMO', '196,107,255'), `🐌 ${secs(st.slowUntil)}s`));
     if (st.heavyUntil > now) parts.push(badge(color('HEAVY', '255,157,61'), `⚓ ${secs(st.heavyUntil)}s`));
     if (st.fogUntil > now) parts.push(badge(color('FOG', '190,190,205'), `🌫️ ${secs(st.fogUntil)}s`));
@@ -807,7 +902,7 @@ const ItemsSystem = {
           <span class="ip-icon">${d.icon}</span>
           <span class="ip-text"><b>${d.label}</b> · T${d.tier}<br><small>${d.desc}</small></span></div>`;
       }).join('');
-      hint = 'D-PAD ↑ / ↓ choose · A / HOLD confirm';
+      hint = '↑ / ↓ choose · A / HOLD confirm';
     } else {
       title = '🎯 CHOOSE TARGET';
       rows = pk.targets.map((t, i) => {
@@ -816,7 +911,7 @@ const ItemsSystem = {
           <span class="ip-icon">🎯</span>
           <span class="ip-text"><b style="color:${color}">PLAYER ${t.id}</b>${i === 0 ? ' · leader' : ''}</span></div>`;
       }).join('');
-      hint = 'D-PAD ↑ / ↓ choose · A / HOLD fire (no pick = leader)';
+      hint = '↑ / ↓ choose · A / HOLD fire (no pick = leader)';
     }
     box.innerHTML = `
       <div class="item-picker-title">${title}</div>
@@ -833,7 +928,7 @@ const ItemsSystem = {
     const bar = frame.querySelector('.item-picker-bar i');
     if (!bar) return;
     const total = st.picker.endsAt - st.picker.startedAt;
-    const left = Math.max(0, st.picker.endsAt - performance.now());
+    const left = Math.max(0, st.picker.endsAt - GameClock.now());
     bar.style.width = (left / total * 100) + '%';
   },
 
@@ -1009,7 +1104,7 @@ const ItemsSystem = {
     if (on) {
       frame.classList.add('item-fog-shake');
       if (!overlay) { overlay = document.createElement('div'); overlay.className = 'item-fog-overlay'; frame.appendChild(overlay); }
-      this._setupFogWebGL(playerId);
+      if (Prefs.get('fogWaves')) this._setupFogWebGL(playerId);
       requestAnimationFrame(() => overlay.classList.add('show'));
       if (st) st._fogShown = true;
     } else {
@@ -1058,7 +1153,7 @@ const ItemsSystem = {
   },
 
   /** "ICON NAME INCOMING" strip at the bottom of the victim's board for the telegraph window. */
-  _showIncoming(playerId, def) {
+  _showIncoming(playerId, def, fromId) {
     const frame = document.getElementById('frame' + playerId);
     if (!frame) return null;
     let wrap = frame.querySelector('.item-incoming-wrap');
@@ -1066,7 +1161,8 @@ const ItemsSystem = {
     const el = document.createElement('div');
     el.className = 'item-incoming';
     el.style.setProperty('--c', def.color);
-    el.innerHTML = `${def.icon} <b>${def.label.toUpperCase()}</b> INCOMING`;
+    el.style.borderColor = PLAYER_COLORS[fromId - 1];
+    el.innerHTML = `${def.icon} <b>${def.label.toUpperCase()}</b> FROM <b style="color:${PLAYER_COLORS[fromId - 1]}">P${fromId}</b>`;
     wrap.appendChild(el);
     return el;
   },
@@ -1109,144 +1205,5 @@ const ItemsSystem = {
     ring.style.top = (canvas.offsetTop + (center.r - HIDDEN + 0.5) * cellPx) + 'px';
     frame.appendChild(ring);
     setTimeout(() => ring.remove(), 600);
-  },
-
-  /* =================== STYLE (self-contained, no CSS edits needed) =================== */
-  _injectStyle() {
-    if (this._styleInjected) return;
-    this._styleInjected = true;
-    const css = `
-      .item-box.hidden { display: none; }
-      .item-slot {
-        width: 48px; height: 48px; margin: 0 auto; border-radius: 10px;
-        display: flex; align-items: center; justify-content: center;
-        background: rgba(255,255,255,0.04); border: 1.5px dashed rgba(255,255,255,0.18);
-        font-size: 24px; transition: border-color .2s, background .2s, box-shadow .2s;
-      }
-      .item-slot.filled {
-        border: 1.5px solid rgba(var(--item-color,255,255,255),0.8);
-        background: rgba(var(--item-color,255,255,255),0.12);
-        box-shadow: 0 0 14px rgba(var(--item-color,255,255,255),0.45);
-      }
-      .item-slot-icon { line-height: 1; }
-      @keyframes itemPop { 0%{transform:scale(0.3);opacity:0;} 60%{transform:scale(1.25);opacity:1;} 100%{transform:scale(1);} }
-      .item-slot.item-pop { animation: itemPop .35s ease-out; }
-      @keyframes itemWasted { 0%,100%{background:rgba(255,84,112,0);} 30%{background:rgba(255,84,112,0.45);} }
-      .item-slot.item-wasted { animation: itemWasted .5s ease-out; }
-
-      .item-badges { display: flex; gap: 6px; justify-content: center; margin-top: 4px; min-height: 18px; flex-wrap: wrap; }
-      .item-badge {
-        font-size: 11px; padding: 1px 6px; border-radius: 8px;
-        background: rgba(var(--c,255,255,255),0.16); border: 1px solid rgba(var(--c,255,255,255),0.5);
-        color: #fff; white-space: nowrap;
-      }
-
-      @keyframes itemFrameGlow { 0%,100%{box-shadow:0 0 0 1px var(--line),0 10px 30px rgba(0,0,0,0.55);} 40%{box-shadow:0 0 0 2px rgba(var(--item-color,107,214,255),0.9), 0 0 30px rgba(var(--item-color,107,214,255),0.6);} }
-      .board-frame.item-shield-glow, .board-frame.item-shield-block, .board-frame.item-column-flash, .board-frame.item-selfuse-flash, .board-frame.item-impact {
-        animation: itemFrameGlow .7s ease-out; position: relative;
-      }
-      .board-frame.item-column-flash { --item-color: 95,255,143; }
-      .board-frame.item-selfuse-flash { --item-color: 196,107,255; }
-      .board-frame.item-shield-block { --item-color: 107,214,255; }
-      .board-frame.item-impact { animation-duration: .45s; }
-
-      .item-fog-webgl { position: absolute; z-index: 2; pointer-events: none; border-radius: 6px; }
-      .attack-warning, .garbage-amount { z-index: 4; }
-
-      /* Invincibility: steady golden pulse for the whole window */
-      @keyframes itemInvincible { 0%,100%{box-shadow:0 0 0 2px rgba(255,210,95,0.9),0 0 22px rgba(255,210,95,0.5);} 50%{box-shadow:0 0 0 3px rgba(255,235,160,1),0 0 40px rgba(255,210,95,0.85);} }
-      .board-frame.item-invincible { position: relative; animation: itemInvincible .6s ease-in-out infinite; }
-
-      @keyframes itemFogShake { 0%,100%{transform:translate(0,0)} 25%{transform:translate(-1px,1px)} 50%{transform:translate(1px,-1px)} 75%{transform:translate(-1px,-1px)} }
-      .board-frame.item-fog-shake { animation: itemFogShake .32s linear infinite; }
-      .item-fog-overlay {
-        position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
-        overflow: hidden;
-        background: linear-gradient(180deg, rgba(94,171,190,0.08), rgba(190,210,220,0.2));
-        opacity: 0; transition: opacity .35s ease; z-index: 5;
-      }
-      .item-fog-overlay.show { opacity: 1; }
-      .item-fog-overlay::before {
-        content: ''; position: absolute; inset: -35%; pointer-events: none;
-        background: linear-gradient(174deg, transparent 36%, rgba(220,250,255,0.035) 44%, rgba(220,250,255,0.11) 52%, rgba(190,239,255,0.025) 60%, transparent 68%);
-        opacity: .72; will-change: transform;
-        animation: itemWaterWaves 3.2s ease-in-out infinite alternate;
-      }
-      .item-fog-overlay::after {
-        content: ''; position: absolute; inset: -25%; pointer-events: none;
-        background: radial-gradient(ellipse at 50% 48%, rgba(200,235,240,0.08), transparent 72%);
-        opacity: .8; will-change: transform;
-        animation: itemWaterSheen 4.4s ease-in-out infinite;
-      }
-      @keyframes itemWaterWaves { from{transform:translate3d(-3%,-2%,0)} to{transform:translate3d(3%,2%,0)} }
-      @keyframes itemWaterSheen { 0%,100%{transform:translate3d(-18%,0,0)} 50%{transform:translate3d(18%,0,0)} }
-
-      .item-beam-orb {
-        position: fixed; width: 34px; height: 34px; margin-left:-17px; margin-top:-17px;
-        border-radius: 50%; display: flex; align-items: center; justify-content: center;
-        font-size: 20px; pointer-events: none; z-index: 999;
-        background: rgba(var(--c,255,255,255),0.25); box-shadow: 0 0 18px rgba(var(--c,255,255,255),0.85);
-        transform: translate(-50%,-50%) scale(1);
-        transition: left .5s cubic-bezier(.3,.6,.4,1), top .5s cubic-bezier(.3,.6,.4,1), opacity .5s ease, transform .5s ease;
-      }
-      @keyframes itemSelfBurst { 0%{transform:translate(-50%,-50%) scale(0.4);opacity:1;} 100%{transform:translate(-50%,-120%) scale(1.6);opacity:0;} }
-      .item-self-burst {
-        position: absolute; left:50%; top:50%; font-size: 30px; pointer-events:none; z-index: 6;
-        animation: itemSelfBurst .65s ease-out forwards; filter: drop-shadow(0 0 10px rgba(var(--c,255,255,255),0.9));
-      }
-
-      @keyframes itemBlastRing { 0%{transform:translate(-50%,-50%) scale(0.2);opacity:1;} 100%{transform:translate(-50%,-50%) scale(1);opacity:0;} }
-      .item-blast-ring {
-        position: absolute; border-radius: 50%; pointer-events: none; z-index: 6;
-        background: radial-gradient(circle, rgba(255,255,255,0.85), rgba(var(--c,255,120,40),0.55) 45%, rgba(var(--c,255,120,40),0) 70%);
-        border: 2px solid rgba(var(--c,255,120,40),0.9);
-        animation: itemBlastRing .55s ease-out forwards;
-      }
-
-      .item-picker {
-        position: absolute; left: 8px; right: 8px; top: 8px; bottom: 8px; z-index: 7; pointer-events: none;
-        display: flex; flex-direction: column; justify-content: center; overflow: auto;
-        padding: 14px 12px; border-radius: 10px; text-align: center; color: #fff;
-        background: rgba(10,9,16,0.94); border: 2px solid rgba(255,210,95,0.85);
-        box-shadow: 0 0 30px rgba(255,210,95,0.5); font-size: 15px;
-        backdrop-filter: blur(5px); animation: itemPickerZoom .22s cubic-bezier(.2,.8,.2,1) both;
-      }
-      @keyframes itemPickerZoom { from{opacity:0;transform:scale(.82)} to{opacity:1;transform:scale(1)} }
-      .item-picker-title { font-size: 1.2em; font-weight: 700; letter-spacing: 1px; color: rgb(255,210,95); margin-bottom: 10px; }
-      .item-picker-grid { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; }
-      .item-picker-opt {
-        width: 30px; height: 30px; border-radius: 7px; display: flex; align-items: center; justify-content: center;
-        font-size: 17px; background: rgba(var(--c),0.12); border: 1px solid rgba(var(--c),0.35); opacity: .75;
-      }
-      .item-picker-opt.sel { opacity: 1; transform: scale(1.18); border: 2px solid rgb(var(--c)); box-shadow: 0 0 12px rgba(var(--c),0.9); }
-      .item-picker-name { margin-top: 6px; line-height: 1.3; }
-      .item-picker-name span { opacity: .7; font-size: 10px; }
-      .item-picker-hint { margin-top: 4px; opacity: .5; font-size: 9px; }
-      .item-picker-bar { margin-top: 6px; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.12); overflow: hidden; }
-      .item-picker-bar i { display: block; height: 100%; width: 100%; background: rgb(255,210,95); }
-      .item-picker-row {
-        display: flex; gap: 8px; align-items: center; text-align: left;
-        min-height: 48px; padding: 8px 10px; margin-top: 6px; border-radius: 8px; opacity: .72;
-        background: rgba(var(--c,255,210,95),0.08); border: 1px solid rgba(var(--c,255,210,95),0.25);
-      }
-      .item-picker-row.sel { opacity: 1; border: 2px solid rgb(var(--c,255,210,95)); box-shadow: 0 0 10px rgba(var(--c,255,210,95),0.7); }
-      .ip-icon { flex: 0 0 32px; font-size: 27px; line-height: 1; text-align: center; }
-      .ip-text { font-size: 14px; line-height: 1.3; }
-      .ip-text small { opacity: .78; font-size: 11px; line-height: 1.3; }
-      .item-picker-hint { margin-top: 9px; font-size: 12px; font-weight: 700; color: rgba(255,255,255,.82); }
-      .item-picker-bar { flex: 0 0 5px; margin-top: 9px; }
-
-      @keyframes itemIncoming { 0%,100%{opacity:1;} 50%{opacity:.55;} }
-      .item-incoming-wrap { position: absolute; left: 6px; right: 6px; bottom: 8px; z-index: 7; display: flex; flex-direction: column; gap: 4px; pointer-events: none; }
-      .item-incoming {
-        padding: 4px 8px; border-radius: 8px; text-align: center; font-size: 11px; color: #fff; letter-spacing: .5px;
-        background: rgba(var(--c,255,84,112),0.3); border: 1px solid rgba(var(--c,255,84,112),0.9);
-        animation: itemIncoming .3s ease-in-out infinite;
-      }
-    `;
-    const style = document.createElement('style');
-    style.id = 'itemsSystemStyle';
-    style.textContent = css;
-    document.head.appendChild(style);
   }
 };

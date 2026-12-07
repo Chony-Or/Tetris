@@ -48,6 +48,7 @@ const ControllerSetup = {
     this.els.sub = document.getElementById('lobbySub');
 
     this.els.startBtn.addEventListener('click', () => this.finish());
+    document.getElementById('csBackBtn').addEventListener('click', () => this.backToMenu());
 
     window.addEventListener('gamepadconnected', () => this._renderGrid());
     window.addEventListener('gamepaddisconnected', (e) => this._handleGamepadDisconnect(e.gamepad.index));
@@ -57,10 +58,24 @@ const ControllerSetup = {
     this.reset();
     this.active = true;
     this.els.root.classList.remove('hidden');
+    this._syncButtons();
     this._renderGrid();
     this._startPolling();
-    FocusNav.activate(this.els.root, () => { /* no-op: Back on lobby does nothing destructive */ });
+    // The lobby handles controllers itself, so one player's A can't press Continue
+    // while another is still trying to join.
+    FocusNav.activate(this.els.root, () => this.backToMenu(), { ownGamepad: true });
     document.getElementById('hintBar').classList.add('show');
+  },
+
+  backToMenu() {
+    this.hide();
+    MatchManager.returnToMainMenu();
+  },
+
+  // Buttons still held from the previous screen are not new presses here.
+  _syncButtons() {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (let i = 0; i < pads.length; i++) if (pads[i]) this._prevButtons[i] = pads[i].buttons.map(b => b.pressed);
   },
 
   hide() {
@@ -110,8 +125,8 @@ const ControllerSetup = {
     const filledCount = this.slots.filter(Boolean).length;
     this.els.startBtn.classList.toggle('hidden', filledCount === 0);
     this.els.sub.textContent = filledCount === 0
-      ? 'Press any button on a controller, or a movement key on a keyboard layout, to claim a player slot.'
-      : `${filledCount} player${filledCount > 1 ? 's' : ''} joined. Press Start on your controller, or click Start Match, when ready.`;
+      ? 'Press any button on a controller, or a movement key on a keyboard, to claim a player slot.'
+      : `${filledCount} player${filledCount > 1 ? 's' : ''} joined. Press Start or Enter to continue.`;
 
     FocusNav.refresh(true);
   },
@@ -192,7 +207,7 @@ const ControllerSetup = {
     if (code === 'Enter') { this.finish(); return; }
     for (const kbKey of Object.keys(KEYBOARD_MAPS)) {
       const map = KEYBOARD_MAPS[kbKey];
-      const relevantCodes = [map.left, map.right, map.soft, map.hard, map.ccw, map.cw, map.hold];
+      const relevantCodes = KEY_ACTIONS.map(a => map[a]);
       if (relevantCodes.includes(code)) { this._joinKeyboard(kbKey); return; }
     }
   },
@@ -203,21 +218,19 @@ const ControllerSetup = {
       const pad = pads[i];
       if (!pad) continue;
       const prev = this._prevButtons[i] || [];
-      const joinedIdx = this.slots.findIndex(s => s && s.type === 'gamepad' && s.gamepadIndex === i);
-
-      pad.buttons.forEach((btn, bi) => {
-        const wasPressed = !!prev[bi];
-        if (btn.pressed && !wasPressed) {
-          if (joinedIdx === -1) {
-            this._joinGamepad(i, pad);
-          } else if (bi === 1 || bi === 8) { // B / Circle or Back-Select = leave
-            this._leaveSlot(joinedIdx);
-          } else if (bi === 9) { // Start = begin match
-            this.finish();
-          }
-        }
-      });
       this._prevButtons[i] = pad.buttons.map(b => b.pressed);
+
+      for (let bi = 0; bi < pad.buttons.length; bi++) {
+        if (!pad.buttons[bi].pressed || prev[bi]) continue;
+        const joinedIdx = this.slots.findIndex(s => s && s.type === 'gamepad' && s.gamepadIndex === i);
+        const isBack = bi === 1 || bi === 8; // B / Circle or Back-Select
+        if (joinedIdx === -1) {
+          if (isBack) this.backToMenu();
+          else this._joinGamepad(i, pad);
+        } else if (isBack) this._leaveSlot(joinedIdx);
+        else if (bi === 0 || bi === 9) this.finish(); // A or Start = continue
+        if (!this.active) return;
+      }
     }
   },
 

@@ -1,0 +1,88 @@
+/* Loaded last: bright theme, one-row arena, selection styles and menu layout. */
+
+:root{--board-bg:#0b0a12;}
+
+/* ===================== BRIGHT THEME (Settings > Display) ===================== */
+body.theme-bright{
+  --bg-void:#1d2450; --bg-panel:#2c3568; --bg-panel-2:#39437d; --line:#6672b8;
+  --text:#ffffff; --text-dim:#ccd2f5; --board-bg:#161c3d;
+  background:
+    radial-gradient(ellipse 1200px 700px at 15% -10%, rgba(255,84,112,0.30), transparent 60%),
+    radial-gradient(ellipse 1200px 700px at 85% 110%, rgba(62,230,217,0.30), transparent 60%),
+    linear-gradient(180deg,#28316a,#1d2450);
+}
+body.theme-bright .topbar{background:rgba(44,53,104,0.75);}
+body.theme-bright .overlay{background:rgba(24,30,66,0.86);}
+body.theme-bright .center-overlay-msg{background:rgba(24,30,66,0.6);}
+body.theme-bright canvas.boardCanvas,body.theme-bright .garbage-col{background:var(--board-bg);}
+body.theme-bright .btn:hover,body.theme-bright .count-btn:hover{background:#4a569a;}
+body.theme-bright .manual-window{background:#242c58;border-color:var(--line);}
+body.theme-bright .manual-head,body.theme-bright .manual-nav,body.theme-bright .manual-footer{border-color:var(--line);}
+body.theme-bright .manual-card,body.theme-bright .manual-item-btn,body.theme-bright .manual-control-group,body.theme-bright .manual-stat{background:var(--bg-panel);border-color:var(--line);}
+body.theme-bright .manual-content p,body.theme-bright .manual-content li,body.theme-bright .manual-subtitle,body.theme-bright .manual-tab,body.theme-bright .manual-footer,body.theme-bright .manual-stat span,body.theme-bright .manual-item-kind{color:var(--text-dim);}
+body.theme-bright .manual-duel-board,body.theme-bright .manual-practice-board{background:var(--board-bg);}
+
+/* ===================== BOARDS ===================== */
+.board-frame{box-shadow:0 0 0 3px var(--pc,var(--line)),0 10px 30px rgba(0,0,0,0.4);}
+.board-frame.danger{box-shadow:0 0 0 4px var(--danger),0 0 30px 6px rgba(255,45,85,0.65);}
+.board-frame.eliminated{box-shadow:0 0 0 2px var(--line);}
+
+/* Readable sizes */
+.player-tag{font-size:22px;}
+.mini-label{font-size:12px;color:var(--text-dim);}
+.stats-box .row span{font-size:12px;}
+.stats-box .row b{font-size:19px;}
+.pill{font-size:13px;}
+.item-badge{font-size:13px !important;}
+.item-name{min-height:14px;margin-top:3px;text-align:center;font-family:var(--font-display);font-weight:700;font-size:12px;line-height:1.15;color:var(--text);}
+.overlay-sub,.controls-hint{font-size:14px;}
+.controls-hint{font-size:12px;}
+.series-pips{font-size:22px;margin-left:6px;}
+
+/* ===================== ONE-ROW ARENA ===================== */
+#arena.n1,#arena.n2,#arena.n3,#arena.n4{grid-template-rows:minmax(0,1fr);}
+#arena.n2{grid-template-columns:minmax(0,1fr) clamp(120px,11vw,200px) minmax(0,1fr);}
+#arena.n4{grid-template-columns:repeat(4,minmax(0,1fr));}
+#arena.n3,#arena.n4{gap:14px;}
+
+.pcard-inner.compact{gap:6px;}
+.compact .top-strip{display:flex;gap:6px;width:100%;}
+.compact .hold-box{width:80px;flex:0 0 auto;}
+.compact .next-box{flex:1;min-width:0;}
+.compact .status-line{display:flex;gap:6px;align-items:center;justify-content:center;min-height:22px;}
+.compact .status-line .item-badges{margin-top:0;min-height:0;}
+.compact .bottom-strip{display:flex;gap:6px;width:100%;align-items:stretch;}
+.compact .item-box{width:96px;flex:0 0 auto;}
+.compact .item-box .mini-label{display:none;}
+.compact .item-slot{width:40px;height:40px;font-size:22px;}
+.compact .stats-box{flex:1;flex-direction:row;justify-content:space-around;align-items:center;gap:8px;min-height:62px;}
+.compact .stats-box .score-row b{font-size:26px;color:var(--gold);}
+
+.vs-panel{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:3vh;min-width:0;text-align:center;font-family:var(--font-display);font-weight:700;}
+.vs-name{font-size:18px;letter-spacing:.14em;}
+.vs-points{font-size:clamp(22px,2.4vw,40px);color:var(--text);}
+.vs-series{font-size:clamp(34px,4vw,68px);color:var(--gold);line-height:1;}
+.vs-goal{font-size:13px;letter-spacing:.14em;color:var(--text-dim);}
+
+/* ===================== SELECTED vs CURSOR ===================== */
+/* Selected option = solid gold. Cursor (keyboard / controller) = white ring. */
+.btn.selected,.count-btn.active{background:var(--gold);border-color:var(--gold);color:#231a00;}
+.btn.selected:hover,.count-btn.active:hover,body.theme-bright .btn.selected:hover,body.theme-bright .count-btn.active:hover{background:var(--gold);filter:brightness(1.08);}
+.nav-focus,input.nav-focus{box-shadow:0 0 0 3px #fff,0 0 18px 4px rgba(255,255,255,0.55) !important;}
+.manual-overlay .nav-focus{outline:3px solid #fff;}
+
+/* ===================== START SCREEN / LOBBY ===================== */
+#startOverlay,body.theme-bright #startOverlay{background:rgba(12,14,34,0.35);backdrop-filter:none;}
+.menu-card{display:flex;flex-direction:column;align-items:center;gap:18px;padding:34px 44px;border-radius:18px;border:2px solid var(--line);background:var(--bg-panel);box-shadow:0 24px 70px rgba(0,0,0,0.55);max-width:100%;}
+.menu-card .btn{font-size:17px;padding:13px 24px;}
+.lobby-back{position:absolute;top:18px;left:18px;font-family:var(--font-display);font-weight:700;font-size:15px;letter-spacing:.08em;padding:10px 18px;border-radius:8px;border:1px solid var(--line);background:var(--bg-panel-2);color:var(--text);cursor:pointer;}
+
+/* ===================== MATCH SETUP ===================== */
+#matchSetupOverlay{gap:12px;}
+.ms-panel{display:flex;flex-direction:column;gap:10px;width:100%;max-width:700px;padding:14px 18px;border:1px solid var(--line);border-radius:12px;background:var(--bg-panel);}
+.ms-field{display:flex;align-items:center;gap:12px;}
+.ms-field > .ms-label{flex:0 0 76px;font-family:var(--font-display);font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim);}
+.ms-field .ms-options,.ms-field .player-count-select{justify-content:flex-start;}
+.ms-field .count-btn{width:46px;height:36px;font-size:17px;}
+.ms-panel .overlay-sub{text-align:left;max-width:none;font-size:13px;}
+.ms-slot-list{max-width:700px;}

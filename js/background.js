@@ -25,6 +25,7 @@ const BackgroundFX = {
     const count = this._lowPerf() ? 22 : 55;
     for (let i = 0; i < count; i++) this.particles.push(this._spawn());
     this.running = true;
+    this.last = performance.now();
     requestAnimationFrame(this._loop.bind(this));
   },
 
@@ -52,12 +53,15 @@ const BackgroundFX = {
     };
   },
 
-  _loop() {
+  _loop(now) {
     if (!this.running) return;
+    // Speeds are authored per 60 Hz frame; scale so high-refresh screens match.
+    const step = Math.max(0, Math.min(3, (now - this.last) / 16.67));
+    this.last = now;
     const ctx = this.ctx;
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
     this.particles.forEach(p => {
-      p.x += p.vx; p.y += p.vy;
+      p.x += p.vx * step; p.y += p.vy * step;
       if (p.y < -10) { p.y = window.innerHeight + 10; p.x = Math.random() * window.innerWidth; }
       if (p.x < -10) p.x = window.innerWidth + 10;
       if (p.x > window.innerWidth + 10) p.x = -10;

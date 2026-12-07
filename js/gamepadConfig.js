@@ -43,6 +43,7 @@ const CONTROLLER_PROFILES = {
 
       ROTATE_CW: 0,
       ROTATE_CCW: 1,
+      ROTATE_180: [10, 11], // stick clicks
       HOLD: [4, 5, 6, 7], // LB, RB, LT, RT
       ITEM: 3, // Y — use held item/power-up (only matters when Items mode is on)
       HARD_DROP: [12,2],
@@ -63,6 +64,7 @@ const CONTROLLER_PROFILES = {
       RIGHT_STICK_Y: 3,
       ROTATE_CW: 2,
       ROTATE_CCW: 1,
+      ROTATE_180: [10, 11],
       HOLD: [4, 5, 6, 7], // LB, RB, LT, RT
       ITEM: 3, // Y — use held item/power-up (only matters when Items mode is on)
       HARD_DROP: [12],
@@ -74,6 +76,9 @@ const CONTROLLER_PROFILES = {
       BACK: 1
   },
 };
+// PlayStation, Switch Pro and other pads the browser maps to the "standard"
+// layout use the same button positions as Xbox.
+CONTROLLER_PROFILES.STANDARD = Object.assign({}, CONTROLLER_PROFILES.XBOX, { label: 'Controller' });
 
 // Analog stick deadzone used as a fallback for LEFT/RIGHT movement on pads
 // whose D-Pad reports as axes instead of buttons.
@@ -87,8 +92,8 @@ const STICK_DEADZONE = 0.4;
  * embedded in this string by the browser, e.g. "Xbox 360 Controller
  * (STANDARD GAMEPAD Vendor: 045e Product: 028e)").
  *
- * Falls back to GENERIC and logs a console warning if the controller
- * can't be confidently identified as Xbox-family.
+ * Other pads with the browser's "standard" mapping get STANDARD; anything
+ * else falls back to GENERIC with a console warning.
  */
 function detectControllerProfile(gamepad) {
   if (!gamepad || !gamepad.id) {
@@ -100,6 +105,7 @@ function detectControllerProfile(gamepad) {
   if (looksXbox) {
     return { key: 'XBOX', profile: CONTROLLER_PROFILES.XBOX };
   }
+  if (gamepad.mapping === 'standard') return { key: 'STANDARD', profile: CONTROLLER_PROFILES.STANDARD };
   console.warn(`[gamepadConfig] Unrecognized controller "${gamepad.id}" — using GENERIC profile.`);
   return { key: 'GENERIC', profile: CONTROLLER_PROFILES.GENERIC };
 }
@@ -107,23 +113,68 @@ function detectControllerProfile(gamepad) {
 /**
  * KEYBOARD_MAPS
  * ---------------------------------------------------------------------
- * Keyboard is treated as its own "controller" that can only be assigned
- * to Player 1 or Player 2 (two physical key clusters share one keyboard).
- * Edit these to change keyboard bindings.
- * =====================================================================
- * EDIT THIS SECTION TO CHANGE KEYBOARD ASSIGNMENTS
- * File: js/gamepadConfig.js | Section: KEYBOARD_MAPS
+ * Two key clusters share one keyboard. DEFAULT_KEYBOARD_MAPS holds the
+ * defaults; players can remap them in Settings > Controls, and the result
+ * is saved to localStorage.
  * =====================================================================
  */
-const KEYBOARD_MAPS = {
+const DEFAULT_KEYBOARD_MAPS = {
   KB1: {
     label: 'Keyboard (WASD)',
     left: 'KeyA', right: 'KeyD', soft: 'KeyS', hard: 'KeyW',
-    ccw: 'KeyQ', cw: 'KeyE', hold: 'ShiftLeft', item: 'KeyC', pause: 'Escape'
+    ccw: 'KeyQ', cw: 'KeyE', r180: 'KeyF', hold: 'ShiftLeft', item: 'KeyC'
   },
   KB2: {
     label: 'Keyboard (Arrows)',
     left: 'ArrowLeft', right: 'ArrowRight', soft: 'ArrowDown', hard: 'ArrowUp',
-    ccw: 'Comma', cw: 'Period', hold: 'ShiftRight', item: 'Slash', pause: 'Escape'
+    ccw: 'Comma', cw: 'Period', r180: 'KeyM', hold: 'ShiftRight', item: 'Slash'
   }
 };
+const KEY_ACTIONS = ['left', 'right', 'soft', 'hard', 'ccw', 'cw', 'r180', 'hold', 'item'];
+const KEY_ACTION_LABELS = {
+  left: 'Move Left', right: 'Move Right', soft: 'Soft Drop', hard: 'Hard Drop',
+  ccw: 'Rotate Left', cw: 'Rotate Right', r180: 'Rotate 180', hold: 'Hold', item: 'Use Item'
+};
+// Used by menus (pause, start match, leave slot), so they can't be bound.
+const RESERVED_KEYS = ['Escape', 'Enter', 'Backspace'];
+const KEYMAP_STORAGE_KEY = 'tetrisai.keymaps';
+const KEYBOARD_MAPS = JSON.parse(JSON.stringify(DEFAULT_KEYBOARD_MAPS));
+
+(function loadKeyboardMaps() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEYMAP_STORAGE_KEY) || '{}');
+    Object.keys(KEYBOARD_MAPS).forEach(kb => KEY_ACTIONS.forEach(a => {
+      if (saved[kb] && typeof saved[kb][a] === 'string') KEYBOARD_MAPS[kb][a] = saved[kb][a];
+    }));
+  } catch (e) { /* keep defaults */ }
+})();
+
+function saveKeyboardMaps() {
+  try { localStorage.setItem(KEYMAP_STORAGE_KEY, JSON.stringify(KEYBOARD_MAPS)); } catch (e) { /* ignore */ }
+}
+
+/** Binds a key; whatever used it before takes the old key (a swap), so nothing is ever doubled. */
+function bindKey(kb, action, code) {
+  if (RESERVED_KEYS.includes(code)) return false;
+  const previous = KEYBOARD_MAPS[kb][action];
+  Object.values(KEYBOARD_MAPS).forEach(map => KEY_ACTIONS.forEach(a => { if (map[a] === code) map[a] = previous; }));
+  KEYBOARD_MAPS[kb][action] = code;
+  saveKeyboardMaps();
+  return true;
+}
+
+function resetKeyboardMaps() {
+  Object.keys(KEYBOARD_MAPS).forEach(kb => Object.assign(KEYBOARD_MAPS[kb], DEFAULT_KEYBOARD_MAPS[kb]));
+  saveKeyboardMaps();
+}
+
+/** Human-readable name for a KeyboardEvent.code. */
+function keyName(code) {
+  const named = {
+    ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓',
+    ShiftLeft: 'Left Shift', ShiftRight: 'Right Shift', ControlLeft: 'Left Ctrl', ControlRight: 'Right Ctrl',
+    AltLeft: 'Left Alt', AltRight: 'Right Alt', Comma: ',', Period: '.', Slash: '/', Semicolon: ';',
+    Quote: "'", BracketLeft: '[', BracketRight: ']', Backslash: '\\', Minus: '-', Equal: '=', Backquote: '`'
+  };
+  return named[code] || code.replace(/^Key|^Digit/, '').replace(/^Numpad/, 'Num ');
+}

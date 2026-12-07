@@ -265,16 +265,20 @@ const MovePlanner = {
     const grid = player.grid;
     const currentType = player.current;
     const holdType = player.holdPiece;
-    const nextType = player.bag.peek(1)[0];
+    // Blackout hides the preview and hold boxes from bots too.
+    const blind = ItemsSystem.isBlackedOut(player);
+    const [next1, next2] = player.bag.peek(2);
+    const nextType = blind ? null : next1;
 
     const noHold = this._bestForPiece(grid, currentType, profile, nextType);
 
     let useHold = false;
     let holdResult = null;
-    if (profile.useHold && player.canHold) {
-      const pieceAfterHold = holdType || nextType; // empty hold slot pulls the next bag piece in, same as real hold()
+    if (profile.useHold && player.canHold && !blind) {
+      const pieceAfterHold = holdType || next1; // empty hold slot pulls the next bag piece in, same as real hold()
       if (pieceAfterHold) {
-        holdResult = this._bestForPiece(grid, pieceAfterHold, profile, null);
+        // Score with the same lookahead as the no-hold option so the two are comparable.
+        holdResult = this._bestForPiece(grid, pieceAfterHold, profile, holdType ? next1 : next2);
         if (holdResult && (!noHold || holdResult.best.score > noHold.best.score + profile.holdMargin)) {
           useHold = true;
         }
@@ -360,9 +364,10 @@ const BotInputSimulator = {
       return;
     }
 
-    // 2) Rotate toward the target rotation, shortest path (uses the 180
-    //    rotate the same way a human pressing both rotate buttons would).
-    if (player.rotState !== st.plan.rotation) {
+    // 2) Rotate toward the target rotation, shortest path. Under Rotate
+    //    Lock the bot can only slide, and waits to finish rotating.
+    const locked = ItemsSystem.isRotationLocked(player);
+    if (player.rotState !== st.plan.rotation && !locked) {
       const diff = (st.plan.rotation - player.rotState + 4) % 4;
       if (diff === 2) player.tryRotate(2);
       else if (diff === 1) player.tryRotate(1);
@@ -375,6 +380,8 @@ const BotInputSimulator = {
       player.move(player.py < st.plan.col ? 1 : -1);
       return;
     }
+
+    if (player.rotState !== st.plan.rotation) return;
 
     // 4) Aligned — commit.
     if (st.dropDecision === 'soft') {
@@ -397,7 +404,15 @@ const AIController = {
   update(dt, players) {
     for (const p of players) {
       if (p.assignment.type !== 'bot' || !p.alive) continue;
-      const profile = DIFFICULTY_PROFILES[p.assignment.difficulty] || DIFFICULTY_PROFILES.normal;
+      let profile = DIFFICULTY_PROFILES[p.assignment.difficulty] || DIFFICULTY_PROFILES.normal;
+      // Reverse can't flip a bot's "fingers", so it gets slower and sloppier instead.
+      if (ItemsSystem.isReversed(p)) {
+        profile = Object.assign({}, profile, {
+          moveIntervalMs: profile.moveIntervalMs * 2,
+          mistakeChance: Math.min(1, profile.mistakeChance + 0.35),
+          mistakeSpread: Math.max(profile.mistakeSpread, 0.3)
+        });
+      }
       BotInputSimulator.update(dt, p, profile);
     }
   },

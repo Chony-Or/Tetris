@@ -63,14 +63,42 @@ const FocusNav = {
     this._pollHandle = requestAnimationFrame(this._loop.bind(this));
   },
 
-  /** Call when an overlay opens. `onBack` is optional — fired on B/Escape. */
-  activate(containerEl, onBack) {
+  /**
+   * Call when an overlay opens. `onBack` is optional — fired on B/Escape.
+   * options.ownGamepad: the screen reads controllers itself (join lobby).
+   */
+  activate(containerEl, onBack, options) {
+    this.ownGamepad = !!(options && options.ownGamepad);
     this.container = containerEl;
     this.onBack = onBack || null;
+    this._syncButtons();
     this.refresh();
   },
 
+  /** Drop the whole menu stack (leaving menus entirely, or starting a new root screen). */
+  reset() {
+    this._stack = [];
+    this.deactivate();
+  },
+
+  // Buttons already held when a screen opens must not count as new presses on it.
+  _syncButtons() {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (let i = 0; i < pads.length; i++) if (pads[i]) this._prevButtons[i] = this._snapshot(pads[i]);
+  },
+
+  _snapshot(pad) {
+    const snap = pad.buttons.map(b => b.pressed);
+    const axisX = pad.axes[0] || 0, axisY = pad.axes[1] || 0;
+    snap._up = !!snap[12] || axisY < -0.55;
+    snap._down = !!snap[13] || axisY > 0.55;
+    snap._left = !!snap[14] || axisX < -0.55;
+    snap._right = !!snap[15] || axisX > 0.55;
+    return snap;
+  },
+
   deactivate() {
+    this.ownGamepad = false;
     if (this.container) this._clearFocusClasses();
     this.container = null;
     this.items = [];
@@ -101,6 +129,14 @@ const FocusNav = {
     this.items = Array.from(this.container.querySelectorAll(this.FOCUSABLE_SELECTOR))
       .filter(el => el.offsetParent !== null && !el.disabled);
     this.index = keepIndex && this.index < this.items.length ? this.index : 0;
+    this._applyFocus();
+  },
+
+  /** Move the selection to a specific element. */
+  focus(el) {
+    const i = this.items.indexOf(el);
+    if (i === -1) return;
+    this.index = i;
     this._applyFocus();
   },
 
@@ -194,6 +230,7 @@ const FocusNav = {
 
   _onKeyDown(e) {
     if (!this.container) return;
+    if (e.repeat && ['Enter', 'Escape', 'Space'].includes(e.code)) { e.preventDefault(); return; }
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Space'].includes(e.code)) e.preventDefault();
     if (e.code === 'ArrowUp') this.moveDir(0, -1);
     else if (e.code === 'ArrowDown') this.moveDir(0, 1);
@@ -204,7 +241,7 @@ const FocusNav = {
   },
 
   _loop() {
-    if (this.container) this._pollGamepads();
+    if (this.container && !this.ownGamepad) this._pollGamepads();
     this._pollHandle = requestAnimationFrame(this._loop.bind(this));
   },
 
@@ -228,23 +265,12 @@ const FocusNav = {
       // — which is what made "Start Match" and "Pause" feel intermittently
       // broken. A / Cross (button 0) remains the sole generic confirm button.
 
-      const axisY = pad.axes[1] || 0;
-      const axisX = pad.axes[0] || 0;
-      const dpadUp = pressed(12), dpadDown = pressed(13), dpadLeft = pressed(14), dpadRight = pressed(15);
-      const up = dpadUp || axisY < -0.55;
-      const down = dpadDown || axisY > 0.55;
-      const left = dpadLeft || axisX < -0.55;
-      const right = dpadRight || axisX > 0.55;
-
-      const wasUp = prev._up, wasDown = prev._down, wasLeft = prev._left, wasRight = prev._right;
-      if (up && !wasUp) this.moveDir(0, -1);
-      if (down && !wasDown) this.moveDir(0, 1);
-      if (left && !wasLeft) { if (this._onSlider()) this.adjustSlider(-1); else this.moveDir(-1, 0); }
-      if (right && !wasRight) { if (this._onSlider()) this.adjustSlider(1); else this.moveDir(1, 0); }
-
-      const snapshot = pad.buttons.map(b => b.pressed);
-      snapshot._up = up; snapshot._down = down; snapshot._left = left; snapshot._right = right;
-      this._prevButtons[i] = snapshot;
+      const now = this._snapshot(pad);
+      this._prevButtons[i] = now; // stored first: a handler below may open another screen
+      if (now._up && !prev._up) this.moveDir(0, -1);
+      if (now._down && !prev._down) this.moveDir(0, 1);
+      if (now._left && !prev._left) { if (this._onSlider()) this.adjustSlider(-1); else this.moveDir(-1, 0); }
+      if (now._right && !prev._right) { if (this._onSlider()) this.adjustSlider(1); else this.moveDir(1, 0); }
     }
   }
 };

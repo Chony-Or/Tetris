@@ -79,7 +79,17 @@ const Effects = {
     };
   },
 
+  _timers: [],
+
+  camShake() {
+    document.body.classList.remove('fx-camshake'); void document.body.offsetWidth;
+    document.body.classList.add('fx-camshake');
+    setTimeout(() => document.body.classList.remove('fx-camshake'), 320);
+  },
+
   clearAll() {
+    this._timers.forEach(clearTimeout);
+    this._timers = [];
     Object.values(this.boards).forEach(b => { b.particles.length = 0; b.texts.length = 0; b.pulse = 0; b.impactFlash = 0; });
     this.globalParticles.length = 0;
     this.screenFlash.alpha = 0;
@@ -341,8 +351,7 @@ const Effects = {
   },
   goFlash() {
     this.flashScreen('62,230,217', 0.22);
-    document.body.classList.remove('fx-camshake'); void document.body.offsetWidth;
-    document.body.classList.add('fx-camshake');
+    this.camShake();
   },
 
   /* =================== VICTORY =================== */
@@ -365,7 +374,7 @@ const Effects = {
     // fireworks bursts
     const bursts = this.lowPerf ? 3 : 6;
     for (let f = 0; f < bursts; f++) {
-      setTimeout(() => this._firework(colors[f % colors.length]), f * 420);
+      this._timers.push(setTimeout(() => this._firework(colors[f % colors.length]), f * 420));
     }
     if (winnerFrame) {
       winnerFrame.classList.add('fx-spotlight');
@@ -388,6 +397,7 @@ const Effects = {
   },
 
   flashScreen(colorCss, intensity) {
+    if (Prefs.get('reduceFlashing')) return;
     this.screenFlash.color = colorCss;
     this.screenFlash.alpha = Math.max(this.screenFlash.alpha, intensity);
   },
@@ -436,7 +446,7 @@ const Effects = {
     const ctx = b.ctx;
     ctx.clearRect(0, 0, b.w, b.h);
 
-    if (b.impactFlash > 0) {
+    if (b.impactFlash > 0 && !Prefs.get('reduceFlashing')) {
       ctx.fillStyle = `rgba(255,255,255,${b.impactFlash * 0.35})`;
       ctx.fillRect(0, 0, b.w, b.h);
     }
