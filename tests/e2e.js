@@ -403,17 +403,33 @@ async function scenarios() {
       garbageMatches: Math.abs(document.querySelector(".garbage-col").getBoundingClientRect().height - document.getElementById("frame1").getBoundingClientRect().height) < 2,
       boardHeight: Math.round(document.getElementById('boardCanvas1').getBoundingClientRect().height / view.h * 100)
     };`;
-  for (const [w, h] of [[1366, 768], [1920, 1080], [1280, 1024]]) {
+  for (const [w, h] of [[1366, 768], [1920, 1080], [1280, 1024], [3840, 2160]]) {
     await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
     for (const n of [2, 3, 4]) {
       await run(`T.start(${JSON.stringify(['kb1', 'hard', 'expert', 'normal'].slice(0, n))}, { items: true, rounds: 3 });
         T.tick(6000); ItemsSystem.grantItem(T.p(1), 'CLEAR_COLUMN'); T.tick(16); await frames();`);
       const r = await run(layout);
-      check(`${n} players at ${w}x${h}: one row, on screen (board ${r.boardHeight}% tall)`, r.oneRow && r.onScreen && r.noOverlap && r.garbageMatches, r);
+      check(`${n} players at ${w}x${h}: one row, on screen (board ${r.boardHeight}% tall)`, r.oneRow && r.onScreen && r.noOverlap && r.garbageMatches && (w < 3840 || r.boardHeight >= 65), r);
       await screenshot(`20-${n}p-${w}x${h}`);
     }
   }
+  for (const n of [2, 4]) {
+    await expect(`effect badges do not move the boards (${n} players)`, `
+      T.start(${JSON.stringify(['kb1', 'kb2', 'hard', 'normal'].slice(0, n))}, { items: true });
+      const height = () => document.querySelector('.pcard-inner').offsetHeight;
+      const before = height();
+      document.getElementById('itemBadges1').innerHTML = '<span class="item-badge">X 5s</span>'.repeat(4);
+      return height() - before;`, 0);
+  }
+  await run(`T.start(['kb1', 'hard', 'expert', 'normal'], { items: true, rounds: 3 }); ItemsSystem.grantItem(T.p(1), 'CLEAR_COLUMN'); T.tick(16);`);
   await expect('the held item is named on screen', `return document.getElementById('itemName1').textContent`, 'Clear Column');
+  await run(`Prefs.set('fogWaves', true); T.start(['kb1', 'kb2'], { items: true });
+    ItemsSystem._runEffect(ITEM_DEFS.FOG, T.p(2), T.p(1)); T.tick(100);
+    window.fogOffset = () => { const a = document.querySelector('.item-fog-webgl').getBoundingClientRect(), b = document.getElementById('boardCanvas1').getBoundingClientRect();
+      return Math.round(Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.width - b.width), Math.abs(a.height - b.height))); };`);
+  await expect('wavy fog covers its board exactly', 'return fogOffset()', 0);
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
+  await expect('wavy fog still covers its board after a resize', 'await frames(); T.tick(32); return fogOffset()', 0);
   await send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
   await run(`MatchManager.returnToMainMenu(); document.getElementById('openSetupBtn').click();`);
   await key('KeyA');

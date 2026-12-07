@@ -98,3 +98,14 @@ test('the bag deals all seven pieces before repeating', () => {
     assert.strictEqual(new Set(Array.from({ length: 7 }, () => bag.next())).size, 7);
   }
 });
+
+test('the bot search finds a line clear and leaves the board untouched', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../js/aiController.js'), 'utf8');
+  const { MovePlanner, DIFFICULTY_PROFILES } = new Function('SHAPES', 'COLS', source + '; return { MovePlanner, DIFFICULTY_PROFILES };')(R.SHAPES, R.COLS);
+  const g = grid();
+  for (let r = 20; r < 24; r++) g[r] = g[r].map((_, c) => c === 9 ? null : 'G');
+  const before = JSON.stringify(g);
+  const { best } = MovePlanner._bestForPiece(g, 'I', DIFFICULTY_PROFILES.expert, 'T');
+  assert.strictEqual(best.linesCleared, 4);
+  assert.strictEqual(JSON.stringify(g), before);
+});

@@ -11,7 +11,7 @@
  * BASE_CELL : internal canvas resolution per block (px). Boards are scaled
  *             with CSS, so bigger = crisper.
  * FILL      : fraction (0-1) of each column the board may use.
- * MAX_SCALE : zoom ceiling per player count.
+ * MAX_SCALE : zoom ceiling (high enough for a 4K TV).
  * =====================================================================
  */
 "use strict";
@@ -19,21 +19,20 @@
 const ARENA_LAYOUT = {
   BASE_CELL: 32,
   FILL: 0.98,
-  MAX_SCALE: { 1: 2.4, 2: 2.0, 3: 1.8, 4: 1.7 }
+  MAX_SCALE: 4
 };
 
 /** Scales every player card to fill its column, whatever the viewport. */
 function fitArena() {
   const arena = document.getElementById('arena');
   if (!arena) return;
-  const maxScale = ARENA_LAYOUT.MAX_SCALE[arena.dataset.players] || 1.5;
   arena.querySelectorAll('.pcard').forEach(card => {
     const inner = card.firstElementChild;
     if (!inner) return;
     const cw = card.clientWidth, ch = card.clientHeight;
     const iw = inner.offsetWidth, ih = inner.offsetHeight; // layout size: unaffected by transform
     if (!cw || !ch || !iw || !ih) return;
-    const s = Math.min(Math.min(cw / iw, ch / ih) * ARENA_LAYOUT.FILL, maxScale);
+    const s = Math.min(Math.min(cw / iw, ch / ih) * ARENA_LAYOUT.FILL, ARENA_LAYOUT.MAX_SCALE);
     inner.style.setProperty('--fit', s.toFixed(4));
   });
 }
@@ -106,7 +105,6 @@ function versusPanel() {
 function buildArena(n, labels) {
   const arena = document.getElementById('arena');
   arena.className = 'n' + n;
-  arena.dataset.players = n;
   arena.innerHTML = '';
   if (typeof Effects !== 'undefined') Effects.boards = {};
   const cell = ARENA_LAYOUT.BASE_CELL;

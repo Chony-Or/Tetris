@@ -39,10 +39,8 @@
  * PERFORMANCE: a full placement search is only run once per spawned
  * piece (not per frame) — roughly 4 rotations x ~10 columns x (x2 for
  * a Hold candidate) x (x~40 again for 1-ply lookahead on Hard/Expert),
- * a few hundred cheap array scans, cached until the next piece. With
- * up to 3 simultaneous bots this is comfortably sub-millisecond work
- * spread across an already-idle animation frame — no stutter, no
- * frame drops, no per-frame recomputation.
+ * so up to a few thousand board evaluations. It costs a few
+ * milliseconds on Hard/Expert, so keep the search allocation-light.
  * =====================================================================
  */
 "use strict";
@@ -132,11 +130,20 @@ const DIFFICULTY_PROFILES = {
 ========================================================================= */
 const BoardEvaluator = {
   evaluate(grid, weights, linesCleared) {
-    const heights = this._columnHeights(grid);
-    const aggregateHeight = heights.reduce((a, b) => a + b, 0);
-    const holes = this._holes(grid);
+    // Column heights and holes (empty cells under a filled one) in a single pass.
+    const heights = new Array(COLS);
+    let aggregateHeight = 0, maxHeight = 0, holes = 0;
+    for (let c = 0; c < COLS; c++) {
+      let height = 0;
+      for (let r = 0; r < grid.length; r++) {
+        if (grid[r][c]) { if (!height) height = grid.length - r; }
+        else if (height) holes++;
+      }
+      heights[c] = height;
+      aggregateHeight += height;
+      if (height > maxHeight) maxHeight = height;
+    }
     const bumpiness = this._bumpiness(heights);
-    const maxHeight = Math.max(...heights);
     const wellDepth = this._wellSum(heights);
     return (
       weights.aggregateHeight * aggregateHeight +
@@ -146,29 +153,6 @@ const BoardEvaluator = {
       weights.maxHeight * maxHeight +
       weights.wellDepth * wellDepth
     );
-  },
-
-  _columnHeights(grid) {
-    const heights = new Array(COLS).fill(0);
-    for (let c = 0; c < COLS; c++) {
-      for (let r = 0; r < grid.length; r++) {
-        if (grid[r][c]) { heights[c] = grid.length - r; break; }
-      }
-    }
-    return heights;
-  },
-
-  // Counts empty cells that have at least one filled cell somewhere above them.
-  _holes(grid) {
-    let holes = 0;
-    for (let c = 0; c < COLS; c++) {
-      let seenBlock = false;
-      for (let r = 0; r < grid.length; r++) {
-        if (grid[r][c]) seenBlock = true;
-        else if (seenBlock) holes++;
-      }
-    }
-    return holes;
   },
 
   _bumpiness(heights) {
@@ -202,55 +186,60 @@ const BoardEvaluator = {
    then works entirely on copies.
 ========================================================================= */
 const MovePlanner = {
-  // All legal resting placements of `type` against `grid` (rotation x column),
-  // found by rotating in place (no wall-kick simulation needed here — kicks
-  // only matter for *how* a human/bot rotates mid-air, not where a piece can
-  // ultimately land) and hard-dropping straight down.
-  _candidatesFor(grid, type) {
-    const results = [];
-    const rotations = type === 'O' ? [0] : [0, 1, 2, 3];
-    rotations.forEach(rot => {
+  // Calls visit(rot, col, resultGrid, linesCleared) for every legal resting
+  // placement of `type` (rotation x column), rotating in place (no wall-kick
+  // simulation needed here — kicks only matter for *how* a human/bot rotates
+  // mid-air, not where a piece can ultimately land) and dropping straight down.
+  // To avoid copying the board for each option, the piece is written into
+  // `work` and erased again, so resultGrid is only valid during the call.
+  _forEachPlacement(work, type, visit) {
+    // Topmost filled row of each column: where a straight drop first collides.
+    const tops = new Array(COLS).fill(work.length);
+    for (let c = 0; c < COLS; c++) {
+      for (let r = 0; r < work.length; r++) { if (work[r][c]) { tops[c] = r; break; } }
+    }
+    const rotations = type === 'O' ? 1 : 4;
+    for (let rot = 0; rot < rotations; rot++) {
       const shape = SHAPES[type][rot];
-      let minC = 99, maxC = -99;
-      shape.forEach(([, c]) => { minC = Math.min(minC, c); maxC = Math.max(maxC, c); });
-      const pyMin = -minC, pyMax = (COLS - 1) - maxC;
-      for (let py = pyMin; py <= pyMax; py++) {
-        let px = -4; // start well above the board — only column bounds matter up here
-        while (!gridCollides(grid, type, rot, px + 1, py)) px++;
-        const cells = cellsForShape(type, rot, px, py);
-        if (cells.some(([r]) => r < 0)) continue; // piece would rest partly above the visible/hidden grid — not a real landing
-        const newGrid = grid.map(row => row.slice());
-        cells.forEach(([r, c]) => { newGrid[r][c] = type; });
-        const clearedRows = [];
-        for (let r = 0; r < newGrid.length; r++) { if (newGrid[r].every(cell => cell !== null)) clearedRows.push(r); }
-        clearedRows.forEach(r => { newGrid.splice(r, 1); newGrid.unshift(new Array(COLS).fill(null)); });
-        results.push({ rot, py, resultGrid: newGrid, linesCleared: clearedRows.length });
+      let minR = 99, minC = 99, maxC = -99;
+      for (const [r, c] of shape) { minR = Math.min(minR, r); minC = Math.min(minC, c); maxC = Math.max(maxC, c); }
+      for (let py = -minC; py <= (COLS - 1) - maxC; py++) {
+        let px = Infinity;
+        for (const [dr, dc] of shape) px = Math.min(px, tops[py + dc] - dr - 1);
+        if (px + minR < 0) continue; // piece would rest partly above the grid — not a real landing
+        for (const [dr, dc] of shape) work[px + dr][py + dc] = type;
+        let cleared = 0;
+        for (let r = 0; r < work.length; r++) if (!work[r].includes(null)) cleared++;
+        let result = work;
+        if (cleared) {
+          // A new list of the same row arrays, minus the full ones.
+          result = work.filter(row => row.includes(null));
+          for (let i = 0; i < cleared; i++) result.unshift(new Array(COLS).fill(null));
+        }
+        visit(rot, py, result, cleared);
+        for (const [dr, dc] of shape) work[px + dr][py + dc] = null;
       }
-    });
-    return results;
+    }
   },
 
   // Scores every candidate placement for one piece, optionally blending in
   // a 1-ply lookahead (best placement of `lookaheadType` on top of each
   // candidate's resulting board).
   _bestForPiece(grid, type, profile, lookaheadType) {
-    const candidates = this._candidatesFor(grid, type);
-    if (candidates.length === 0) return null;
-    candidates.forEach(c => {
-      let score = BoardEvaluator.evaluate(c.resultGrid, profile.weights, c.linesCleared);
+    const work = grid.map(row => row.slice()); // one scratch copy; the live board is never written
+    const candidates = [];
+    this._forEachPlacement(work, type, (rot, py, result, linesCleared) => {
+      let score = BoardEvaluator.evaluate(result, profile.weights, linesCleared);
       if (profile.lookaheadDepth > 0 && lookaheadType) {
-        const next = this._candidatesFor(c.resultGrid, lookaheadType);
-        if (next.length > 0) {
-          let bestNext = -Infinity;
-          next.forEach(nc => {
-            const s2 = BoardEvaluator.evaluate(nc.resultGrid, profile.weights, nc.linesCleared);
-            if (s2 > bestNext) bestNext = s2;
-          });
-          score = score * 0.6 + bestNext * 0.4;
-        }
+        let bestNext = -Infinity;
+        this._forEachPlacement(result, lookaheadType, (r2, p2, result2, lines2) => {
+          bestNext = Math.max(bestNext, BoardEvaluator.evaluate(result2, profile.weights, lines2));
+        });
+        if (bestNext > -Infinity) score = score * 0.6 + bestNext * 0.4;
       }
-      c.score = score;
+      candidates.push({ rot, py, score, linesCleared });
     });
+    if (candidates.length === 0) return null;
     candidates.sort((a, b) => b.score - a.score);
     return { best: candidates[0], candidates };
   },

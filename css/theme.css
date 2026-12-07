@@ -33,7 +33,9 @@ body.theme-bright .manual-duel-board,body.theme-bright .manual-practice-board{ba
 .stats-box .row span{font-size:12px;}
 .stats-box .row b{font-size:19px;}
 .pill{font-size:13px;}
-.item-badge{font-size:13px !important;}
+.item-badge{font-size:13px !important;white-space:nowrap;}
+/* Fixed height: effects appearing under a board must not move or resize it. */
+.item-badges{height:24px;flex-wrap:nowrap;}
 .item-name{min-height:14px;margin-top:3px;text-align:center;font-family:var(--font-display);font-weight:700;font-size:12px;line-height:1.15;color:var(--text);}
 .overlay-sub,.controls-hint{font-size:14px;}
 .controls-hint{font-size:12px;}
@@ -49,8 +51,8 @@ body.theme-bright .manual-duel-board,body.theme-bright .manual-practice-board{ba
 .compact .top-strip{display:flex;gap:6px;width:100%;}
 .compact .hold-box{width:80px;flex:0 0 auto;}
 .compact .next-box{flex:1;min-width:0;}
-.compact .status-line{display:flex;gap:6px;align-items:center;justify-content:center;min-height:22px;}
-.compact .status-line .item-badges{margin-top:0;min-height:0;}
+.compact .status-line{display:flex;gap:6px;align-items:center;justify-content:center;height:24px;}
+.compact .status-line .item-badges{margin-top:0;}
 .compact .bottom-strip{display:flex;gap:6px;width:100%;align-items:stretch;}
 .compact .item-box{width:96px;flex:0 0 auto;}
 .compact .item-box .mini-label{display:none;}

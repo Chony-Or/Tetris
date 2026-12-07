@@ -1041,7 +1041,7 @@ const ItemsSystem = {
     const renderer = {
       canvas, frame, source, gl, program, buffer, texture,
       timeUniform: gl.getUniformLocation(program, 'u_time'),
-      left: NaN, top: NaN, cssWidth: NaN, cssHeight: NaN
+      cssWidth: 0
     };
     this._fogRenderers[playerId] = renderer;
     this._positionFogWebGL(renderer);
@@ -1049,19 +1049,14 @@ const ItemsSystem = {
   },
 
   _positionFogWebGL(renderer) {
-    const left = renderer.source.offsetLeft;
-    const top = renderer.source.offsetTop;
-    const cssWidth = renderer.source.offsetWidth;
-    const cssHeight = renderer.source.offsetHeight;
-    if (left !== renderer.left || top !== renderer.top || cssWidth !== renderer.cssWidth || cssHeight !== renderer.cssHeight) {
-      renderer.canvas.style.left = left + 'px';
-      renderer.canvas.style.top = top + 'px';
-      renderer.canvas.style.width = cssWidth + 'px';
-      renderer.canvas.style.height = cssHeight + 'px';
-      renderer.left = left;
-      renderer.top = top;
-      renderer.cssWidth = cssWidth;
-      renderer.cssHeight = cssHeight;
+    // Measured only until it succeeds: reading offsets every frame forces a page layout, and
+    // these don't change with the window (the whole card is scaled with a CSS transform).
+    if (!renderer.cssWidth) {
+      renderer.cssWidth = renderer.source.offsetWidth;
+      renderer.canvas.style.left = renderer.source.offsetLeft + 'px';
+      renderer.canvas.style.top = renderer.source.offsetTop + 'px';
+      renderer.canvas.style.width = renderer.cssWidth + 'px';
+      renderer.canvas.style.height = renderer.source.offsetHeight + 'px';
     }
     if (renderer.canvas.width !== renderer.source.width || renderer.canvas.height !== renderer.source.height) {
       renderer.canvas.width = renderer.source.width;
